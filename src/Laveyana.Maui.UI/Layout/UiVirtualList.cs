@@ -3,7 +3,7 @@ using Microsoft.Maui.Layouts;
 namespace Laveyana.Maui.UI.Layout;
 
 /// <summary>
-/// Виртуализированный список фиксированных строк (приём из LavPulse).
+/// Виртуализированный список фиксированных строк.
 /// Для переменной высоты рекомендуется штатный CollectionView.
 /// </summary>
 public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class where TRow : View

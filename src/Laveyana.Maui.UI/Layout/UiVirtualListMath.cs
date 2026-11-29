@@ -26,6 +26,18 @@ public static class UiVirtualListMath
         return (first, end);
     }
 
+    /// <summary>Returns the scroll offset that reveals or centers a fixed-height item.</summary>
+    public static double ItemOffset(int index, double stride, double rowHeight, double viewport,
+        double contentHeight, bool center)
+    {
+        double top = index * stride;
+        double inset = center ? Math.Max(0, (viewport - rowHeight) / 2) : 0;
+        return Math.Clamp(top - inset, 0, Math.Max(0, contentHeight - viewport));
+    }
+
+    /// <summary>Returns the trailing space needed to align the final fixed-height item with the viewport top.</summary>
+    public static double EndPadding(double viewport, double rowHeight) => Math.Max(0, viewport - rowHeight);
+
     private static void Validate(double rowHeight, double spacing)
     {
         if (!double.IsFinite(rowHeight) || rowHeight <= 0) throw new ArgumentOutOfRangeException(nameof(rowHeight));
