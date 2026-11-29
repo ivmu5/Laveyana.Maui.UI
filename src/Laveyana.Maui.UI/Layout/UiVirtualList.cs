@@ -12,12 +12,14 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
     private readonly Func<TRow> _create;
     private readonly Action<TRow, TItem, int> _bind;
     private readonly Action<TRow> _release;
-    private readonly Dictionary<TItem, TRow> _visible = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<int, TRow> _visible = new();
+    private readonly List<int> _outside = new();
     private readonly Stack<TRow> _pool = new();
     private IReadOnlyList<TItem> _items = [];
+    private TItem[]? _pendingItems;
     private readonly double _rowHeight, _spacing;
     private readonly int _overscan;
-    private bool _refreshing, _refreshAgain;
+    private bool _refreshing, _refreshAgain, _unloaded;
 
     /// <summary>Количество реально созданных и привязанных строк.</summary>
     public int RealizedCount => _visible.Count;
@@ -41,21 +43,22 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
         Content = _canvas;
         Scrolled += (_, _) => Refresh();
         SizeChanged += (_, _) => Refresh();
-        Unloaded += (_, _) => DetachAll();
-        Loaded += (_, _) => Refresh();
+        Unloaded += (_, _) => { _unloaded = true; Refresh(); };
+        Loaded += (_, _) => { _unloaded = false; Refresh(); };
     }
 
     /// <summary>Заменяет модели, пересоздавая текущие привязки.</summary>
     public void SetItems(IReadOnlyList<TItem> items)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (items.Any(item => item is null)) throw new ArgumentException("Элементы не могут быть null.", nameof(items));
-        // Reference identity is intentional; repeated instances would share a single row.
-        if (new HashSet<TItem>(items, ReferenceEqualityComparer.Instance).Count != items.Count)
-            throw new ArgumentException("Один и тот же объект не должен встречаться дважды; используйте уникальные модели строк.", nameof(items));
-        DetachAll();
-        _items = items.ToArray();
-        _canvas.HeightRequest = UiVirtualListMath.Extent(items.Count, _rowHeight, _spacing);
+        var snapshot = items.ToArray();
+        var seen = new HashSet<TItem>(snapshot.Length, ReferenceEqualityComparer.Instance);
+        foreach (TItem item in snapshot)
+        {
+            if (item is null) throw new ArgumentException("Items must not be null.", nameof(items));
+            if (!seen.Add(item)) throw new ArgumentException("Items must be distinct instances.", nameof(items));
+        }
+        _pendingItems = snapshot;
         Refresh();
     }
 
@@ -69,7 +72,19 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
             do
             {
                 _refreshAgain = false;
-                UpdateVisible();
+                if (_pendingItems is { } items)
+                {
+                    _pendingItems = null;
+                    DetachAll();
+                    _items = items;
+                    _canvas.HeightRequest = UiVirtualListMath.Extent(items.Length, _rowHeight, _spacing);
+                }
+                if (_unloaded)
+                {
+                    DetachAll();
+                    _pool.Clear();
+                }
+                else UpdateVisible();
             } while (_refreshAgain);
         }
         finally { _refreshing = false; }
@@ -78,32 +93,31 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
     private void UpdateVisible()
     {
         var (first, end) = UiVirtualListMath.Range(_items.Count, ScrollY, Height, _rowHeight, _spacing, _overscan);
-        var needed = new HashSet<TItem>(ReferenceEqualityComparer.Instance);
-        for (int index = first; index < end; index++) needed.Add(_items[index]);
-        foreach (var pair in _visible.ToArray())
+        _outside.Clear();
+        foreach (var index in _visible.Keys)
+            if (index < first || index >= end) _outside.Add(index);
+        foreach (int index in _outside)
         {
-            if (!needed.Contains(pair.Key))
-            {
-                _release(pair.Value);
-                _canvas.Children.Remove(pair.Value);
-                _pool.Push(pair.Value);
-                _visible.Remove(pair.Key);
-            }
+            TRow row = _visible[index];
+            _release(row);
+            _canvas.Children.Remove(row);
+            _visible.Remove(index);
+            _pool.Push(row);
         }
         for (int index = first; index < end; index++)
         {
-            TItem item = _items[index];
-            if (!_visible.TryGetValue(item, out var row))
+            if (!_visible.TryGetValue(index, out var row))
             {
                 row = _pool.TryPop(out var reused) ? reused : _create();
                 row.HeightRequest = _rowHeight;
                 AbsoluteLayout.SetLayoutFlags(row, AbsoluteLayoutFlags.WidthProportional);
                 _canvas.Children.Add(row);
-                _visible.Add(item, row);
+                _visible.Add(index, row);
+                AbsoluteLayout.SetLayoutBounds(row, new Rect(0, index * (_rowHeight + _spacing), 1, _rowHeight));
             }
-            AbsoluteLayout.SetLayoutBounds(row, new Rect(0, index * (_rowHeight + _spacing), 1, _rowHeight));
-            _bind(row, item, index);
+            _bind(row, _items[index], index);
         }
+        while (_pool.Count > end - first) _pool.Pop();
     }
 
     private void DetachAll()
