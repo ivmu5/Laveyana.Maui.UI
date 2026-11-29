@@ -2,6 +2,8 @@
   <PropertyGroup>
     <TargetFramework>net10.0-android</TargetFramework>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <!-- Restore the Android runtime packs instead of the build host's Mono runtime. -->
+    <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
     <OutputType>Exe</OutputType>
     <UseMaui>true</UseMaui>
     <SingleProject>true</SingleProject>
