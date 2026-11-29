@@ -2,7 +2,7 @@
 
 `UiDisplayFrameClock` accepts a monotonic clock in seconds and limits updates without accumulating missed callbacks. The Android package exposes `UiAndroidFrameLoop` to subscribe on the UI thread. Dispose the subscription when the view can no longer render. The frame clock also works with a Windows or Apple timestamp supplied by the caller.
 
-`UiRailLayout`, `UiSwipeMath`, `UiTreeListMath`, `UiVirtualListMath` and `UiPopupPlacement` compute geometry independently of the item model. `UiMarquee` accepts a caller's speed and endpoint pause. `UiContrast` models relative sRGB luminance. `UiHsvPicker` has accessible captions and allows platform pointer routing. It caches the saturation gradient until the hue changes.
+`UiRailLayout`, `UiSwipeMath`, `UiTreeListMath`, `UiVirtualListMath` and `UiPopupPlacement` compute geometry independently of the item model. `UiMarquee` accepts a caller's speed and endpoint pause. `UiContrast` models relative sRGB luminance. `UiColorPicker` has accessible captions and allows platform pointer routing. It caches the saturation gradient until the hue changes.
 
 A notification host belongs to one grid and is used on the UI thread. It supports progress, actions, completion, retention, compacting, automatic dismissal, and moving the stack between corners. Pass theme factories and localized labels in `UiNotificationStyle`. Use `UiWindowsNotificationStyle.StyleCompactButton` to remove the WinUI button template's idle decoration. Keep the host while it is in use and dispose it when the window is closed.
 

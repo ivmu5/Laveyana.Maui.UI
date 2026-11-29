@@ -1,6 +1,6 @@
 namespace Laveyana.Maui.UI.Controls;
 
-/// <summary>Редактор цвета HSV, заимствованный по конструкции у LavPulse без аудиозависимостей.</summary>
+/// <summary>Графический редактор цвета HSV с настраиваемым вводом.</summary>
 public sealed class UiColorPicker : VerticalStackLayout
 {
     private const float Inset = 8;
@@ -8,6 +8,14 @@ public sealed class UiColorPicker : VerticalStackLayout
     private readonly GraphicsView _hueStrip;
     private float _hue, _saturation, _brightness;
     private bool _notifying;
+    private readonly bool _preservePointerPosition;
+    private LinearGradientPaint? _fieldGradient;
+    private float _paintHue = float.NaN;
+    private static readonly LinearGradientPaint ValueGradient = new(
+        [new(0, Colors.Black.WithAlpha(0)), new(1, Colors.Black)], new(0, 0), new(0, 1));
+    private static readonly LinearGradientPaint HueGradient = new(
+        Enumerable.Range(0, 7).Select(i => new PaintGradientStop(i / 6f, Color.FromHsv(i % 6 / 6f, 1f, 1f))).ToArray(),
+        new(0, 0), new(1, 0));
 
     /// <summary>Возникает после изменения выбранного цвета пользователем.</summary>
     public event EventHandler<Color>? ColorChanged;
@@ -15,17 +23,22 @@ public sealed class UiColorPicker : VerticalStackLayout
     public Color SelectedColor { get; private set; } = Colors.White;
 
     /// <summary>Графический HSV-редактор цвета.</summary>
-    public UiColorPicker()
+    public UiColorPicker() : this(null, 140, 4, "Насыщенность и яркость цвета", "Цветовой оттенок") { }
+
+    /// <summary>Creates an HSV editor with custom view metrics, accessible labels and optional input routing.</summary>
+    public UiColorPicker(Action<GraphicsView, Action<PointF>>? attach, double fieldHeight, double spacing,
+        string fieldDescription, string hueDescription, bool preservePointerPosition = false)
     {
-        Spacing = 4;
-        _field = new GraphicsView { HeightRequest = 140, Drawable = new DelegateDrawable(DrawField) };
+        _preservePointerPosition = preservePointerPosition;
+        Spacing = spacing;
+        _field = new GraphicsView { HeightRequest = fieldHeight, Drawable = new DelegateDrawable(DrawField) };
         _hueStrip = new GraphicsView { HeightRequest = 34, Drawable = new DelegateDrawable(DrawHue) };
-        SemanticProperties.SetDescription(_field, "Насыщенность и яркость цвета");
-        SemanticProperties.SetDescription(_hueStrip, "Цветовой оттенок");
+        SemanticProperties.SetDescription(_field, fieldDescription);
+        SemanticProperties.SetDescription(_hueStrip, hueDescription);
         Children.Add(_field);
         Children.Add(_hueStrip);
-        AttachInput(_field, SelectField);
-        AttachInput(_hueStrip, SelectHue);
+        (attach ?? AttachInput)(_field, SelectField);
+        (attach ?? AttachInput)(_hueStrip, SelectHue);
         SetColor(SelectedColor);
     }
 
@@ -55,21 +68,33 @@ public sealed class UiColorPicker : VerticalStackLayout
     {
         _saturation = Fraction(position.X, (float)_field.Width);
         _brightness = 1 - Fraction(position.Y, (float)_field.Height);
-        Publish();
+        Publish(hueChanged: false);
     }
 
     private void SelectHue(PointF position)
     {
-        _hue = Fraction(position.X, (float)_hueStrip.Width);
-        Publish();
+        float hue = Fraction(position.X, (float)_hueStrip.Width);
+        if (_preservePointerPosition && _hue == hue) return;
+        _hue = hue;
+        Publish(hueChanged: true);
     }
 
-    private void Publish()
+    private void Publish(bool hueChanged)
     {
         if (_notifying) return;
         var color = Color.FromHsv(_hue % 1f, _saturation, _brightness);
-        SetColor(Color.FromRgb((int)Math.Round(color.Red * 255),
-            (int)Math.Round(color.Green * 255), (int)Math.Round(color.Blue * 255)));
+        var rgb = Color.FromRgb((int)Math.Round(color.Red * 255),
+            (int)Math.Round(color.Green * 255), (int)Math.Round(color.Blue * 255));
+        if (_preservePointerPosition)
+        {
+            SelectedColor = rgb;
+            _field.Invalidate();
+            if (hueChanged) _hueStrip.Invalidate();
+        }
+        else
+        {
+            SetColor(rgb);
+        }
         try
         {
             _notifying = true;
@@ -88,13 +113,15 @@ public sealed class UiColorPicker : VerticalStackLayout
     {
         var rect = Inner(dirty);
         if (rect.Width <= 0 || rect.Height <= 0) return;
-        canvas.SetFillPaint(new LinearGradientPaint(
-            [new PaintGradientStop(0, Colors.White), new PaintGradientStop(1, Color.FromHsv(_hue % 1f, 1, 1))],
-            new Point(0, 0), new Point(1, 0)), rect);
+        if (_fieldGradient is null || _paintHue != _hue)
+        {
+            _paintHue = _hue;
+            _fieldGradient = new LinearGradientPaint(
+                [new(0, Colors.White), new(1, Color.FromHsv(_hue % 1f, 1, 1))], new(0, 0), new(1, 0));
+        }
+        canvas.SetFillPaint(_fieldGradient, rect);
         canvas.FillRectangle(rect);
-        canvas.SetFillPaint(new LinearGradientPaint(
-            [new PaintGradientStop(0, Colors.Black.WithAlpha(0)), new PaintGradientStop(1, Colors.Black)],
-            new Point(0, 0), new Point(0, 1)), rect);
+        canvas.SetFillPaint(ValueGradient, rect);
         canvas.FillRectangle(rect);
         DrawMarker(canvas, rect.X + _saturation * rect.Width, rect.Y + (1 - _brightness) * rect.Height);
     }
@@ -103,10 +130,7 @@ public sealed class UiColorPicker : VerticalStackLayout
     {
         var rect = Inner(dirty);
         if (rect.Width <= 0 || rect.Height <= 0) return;
-        var steps = Enumerable.Range(0, 7)
-            .Select(i => new PaintGradientStop(i / 6f, Color.FromHsv(i % 6 / 6f, 1f, 1f)))
-            .ToArray();
-        canvas.SetFillPaint(new LinearGradientPaint(steps, new Point(0, 0), new Point(1, 0)), rect);
+        canvas.SetFillPaint(HueGradient, rect);
         canvas.FillRoundedRectangle(rect, 5);
         DrawMarker(canvas, rect.X + _hue * rect.Width, rect.Center.Y);
     }
