@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>0.26.11.3</LaveyanaVersion>
+    <LaveyanaVersion>0.26.11.4</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation</PackageTags>
-    <PackageReleaseNotes>Настраиваемый полупрозрачный Windows-заголовок, логотип из ресурсов приложения и собственные кнопки управления окном.</PackageReleaseNotes>
+    <PackageReleaseNotes>Reusable notification host, progress indicators, display frame clock, Android frame loop, HSV color picker, list and tree geometry, swipe, popup placement, marquee and contrast helpers.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
