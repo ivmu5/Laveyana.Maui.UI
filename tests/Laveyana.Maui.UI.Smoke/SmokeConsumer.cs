@@ -21,3 +21,15 @@ public static class SmokeConsumer
         return Ui.Stack(8, grid, entry);
     }
 }
+
+
+internal static class JobPanelExample
+{
+    public static void Report(Microsoft.Maui.Controls.Grid root)
+    {
+        var notifications = new global::Laveyana.Maui.UI.Notifications.UiNotificationHost(root);
+        var job = notifications.ShowNotification("Document index", "Indexing local documents", running: true);
+        job.Update("Reading document properties", .45);
+        job.Complete("Document index", "Up to date", retain: true);
+    }
+}
