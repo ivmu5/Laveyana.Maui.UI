@@ -29,5 +29,38 @@ public sealed class VirtualListTests
         Assert.That(list.Items.Count, Is.EqualTo(10_000));
     }
 
+    [Test]
+    public void CoalescesRefreshRequestedByEveryRowBinding()
+    {
+        int bindings = 0;
+        UiVirtualList<Item, Label>? list = null;
+        list = new(40, static () => new Label(), (_, _, _) =>
+        {
+            if (++bindings > 4) throw new InvalidOperationException("Recursive rebinding did not converge.");
+            list!.Refresh();
+        });
+        ((IView)list).Arrange(new Rect(0, 0, 320, 250));
+        list.SetItems([new(0), new(1)]);
+        Assert.That(bindings, Is.EqualTo(4));
+        Assert.That(list.RealizedCount, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void AppliesReentrantModelReplacementBeforeReturning()
+    {
+        var first = new Item(0);
+        var replacement = new Item(1);
+        UiVirtualList<Item, Label>? list = null;
+        list = new(40, static () => new Label(), (_, model, _) =>
+        {
+            if (model == first) list!.SetItems([replacement]);
+            else list!.Refresh();
+        });
+        ((IView)list).Arrange(new Rect(0, 0, 320, 250));
+        list.SetItems([first]);
+        Assert.That(list.Items.Single(), Is.SameAs(replacement));
+        Assert.That(list.RealizedCount, Is.EqualTo(1));
+    }
+
     private sealed record Item(int Index);
 }
