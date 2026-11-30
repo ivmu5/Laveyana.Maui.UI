@@ -19,7 +19,7 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
     private TItem[]? _pendingItems;
     private readonly double _rowHeight, _spacing;
     private readonly int _overscan;
-    private bool _refreshing, _refreshAgain, _unloaded;
+    private bool _refreshing, _refreshAgain, _rebindAgain, _unloaded;
 
     /// <summary>Количество реально созданных и привязанных строк.</summary>
     public int RealizedCount => _visible.Count;
@@ -41,10 +41,10 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
         _overscan = overscan;
         _canvas.VerticalOptions = LayoutOptions.Start;
         Content = _canvas;
-        Scrolled += (_, _) => Refresh();
-        SizeChanged += (_, _) => Refresh();
-        Unloaded += (_, _) => { _unloaded = true; Refresh(); };
-        Loaded += (_, _) => { _unloaded = false; Refresh(); };
+        Scrolled += (_, _) => RefreshCore(stateChanged: true);
+        SizeChanged += (_, _) => RefreshCore(stateChanged: true);
+        Unloaded += (_, _) => { _unloaded = true; RefreshCore(stateChanged: true); };
+        Loaded += (_, _) => { _unloaded = false; RefreshCore(stateChanged: true); };
     }
 
     /// <summary>Заменяет модели, пересоздавая текущие привязки.</summary>
@@ -59,19 +59,28 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
             if (!seen.Add(item)) throw new ArgumentException("Items must be distinct instances.", nameof(items));
         }
         _pendingItems = snapshot;
-        Refresh();
+        RefreshCore(stateChanged: true);
     }
 
-    /// <summary>Обновляет видимую область списка.</summary>
-    public void Refresh()
+    /// <summary>Rebinds visible rows. Requests made by callbacks are coalesced.</summary>
+    public void Refresh() => RefreshCore(stateChanged: false);
+
+    private void RefreshCore(bool stateChanged)
     {
-        if (_refreshing) { _refreshAgain = true; return; }
+        if (_refreshing)
+        {
+            if (stateChanged) _refreshAgain = true;
+            else _rebindAgain = true;
+            return;
+        }
         _refreshing = true;
         try
         {
+            bool allowRebind = true;
             do
             {
                 _refreshAgain = false;
+                _rebindAgain = false;
                 if (_pendingItems is { } items)
                 {
                     _pendingItems = null;
@@ -85,6 +94,13 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
                     _pool.Clear();
                 }
                 else UpdateVisible();
+                // Honor a nested explicit refresh once. Otherwise a bind
+                // callback that always requests a rebind never yields control.
+                if (!_refreshAgain && _rebindAgain && allowRebind)
+                {
+                    allowRebind = false;
+                    _refreshAgain = true;
+                }
             } while (_refreshAgain);
         }
         finally { _refreshing = false; }

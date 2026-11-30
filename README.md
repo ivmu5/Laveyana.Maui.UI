@@ -32,7 +32,7 @@ Use the fluent factories under Controls.Ui for consistent typography and colors.
 
 ## Lists, notifications and display updates
 
-UiVirtualList realizes a viewport of fixed-height rows with an overscan margin. Supply distinct row models and a release callback for subscriptions attached by the binder. Use a CollectionView for variable row heights. The viewport calculation remains separate from application data and tree semantics.
+UiVirtualList realizes a viewport of fixed-height rows with an overscan margin. Supply distinct row models and a release callback for subscriptions attached by the binder. Use a CollectionView for variable row heights. The viewport calculation remains separate from application data and tree semantics. Bind callbacks that call Refresh are coalesced to one follow-up pass. Model replacements requested by a callback remain observable.
 
     var list = new UiVirtualList<DocumentRow, Label>(44,
         () => new Label(), (row, item, _) => row.Text = item.Title);

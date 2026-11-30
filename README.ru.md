@@ -129,6 +129,8 @@ var tabs = new Laveyana.Maui.UI.Navigation.UiTabHost()
 
 ### Виртуализация списка
 
+Повторные вызовы Refresh из обработчиков привязки объединяются в один дополнительный проход. Замена модели из обработчика применяется отдельным обновлением.
+
 ```csharp
 var list = new UiVirtualList<MyItem, Label>(
     rowHeight: 54,
