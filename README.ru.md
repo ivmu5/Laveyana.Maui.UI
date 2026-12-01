@@ -184,6 +184,21 @@ await animator.SlideAsync(panel, 0, 0, TimeSpan.FromMilliseconds(260));
 
 `Laveyana.Maui.UI.Android` подключается только на net10.0-android. `UiAndroidWindow.SetShowWhenLocked` разрешает открытой Activity оставаться поверх keyguard; `ApplySystemBars` управляет системными панелями. `UiAndroidScreenMonitor` отслеживает состояние экрана и Activity. Вызывайте Start/SetResumed/Stop/Dispose из жизненного цикла Activity. См. [платформенные API](docs/platforms.ru.md).
 
+### Типографика
+
+`UiTypography` задаёт роли для надписей и кнопок. Длинные названия могут занимать две строки, описания переносятся по словам, числа сохраняются на одной строке. Масштаб текста задаёт система. Приложение может изменить шрифт, интервал и перенос для каждой роли.
+
+```csharp
+var typography = new UiTypography("Inter", role =>
+    role == UiTextRole.ItemTitle
+        ? UiTypography.Default(role) with { FontSize = 15 }
+        : UiTypography.Default(role));
+var title = new Label { Text = item.Name };
+typography.Apply(title, UiTextRole.ItemTitle);
+```
+
+`UiVirtualList` сохраняет привязки при перемещении и изменении размера в пределах того же диапазона. После изменения свойств существующих моделей используйте `Refresh()`. При `SetItems` представление строки остаётся на месте, прежняя привязка освобождается перед заменой модели.
+
 ## Источник кадров и демонстрация
 
 UiFrameScheduler принимает один источник монотонных событий дисплея и обновляет несколько подписчиков с собственными ограничителями частоты. Подписка снимается из callback без вызова последующих удалённых обработчиков. Последняя подписка освобождает источник. Объект предназначен для одного окна или владельца UI-потока.

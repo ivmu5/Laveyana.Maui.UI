@@ -46,6 +46,21 @@ The independent Android Showcase exercises 100 to 50,000 rows, the HSV picker, n
 
     dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj -c Release
 
+### Typography
+
+`UiTypography` applies semantic roles to labels and buttons. Titles can use two lines, prose wraps at word boundaries, and numbers stay on one line. The user's system text scale is retained. Application overrides can adjust font, spacing and the number of lines without tying these rules to a theme or page.
+
+```csharp
+var typography = new UiTypography("Inter", role =>
+    role == UiTextRole.ItemTitle
+        ? UiTypography.Default(role) with { FontSize = 15 }
+        : UiTypography.Default(role));
+var title = new Label { Text = item.Name };
+typography.Apply(title, UiTextRole.ItemTitle);
+```
+
+Changing the size or scroll position of a `UiVirtualList` within the same range does not rebind the rows. Call `Refresh()` after changing properties on the same models. `SetItems` updates the visible bindings and releases the previous model before reusing a row.
+
 ## Verification and release
 
     dotnet test tests/Laveyana.Maui.UI.Tests -c Release
