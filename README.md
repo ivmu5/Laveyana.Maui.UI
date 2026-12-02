@@ -10,7 +10,7 @@ Reusable .NET MAUI controls, themes, settings, layout primitives and platform ad
 | Laveyana.Maui.UI.Windows | Window chrome, caption layout and native Windows controls |
 | Laveyana.Maui.UI.Android | Android display callbacks and graphics view helpers |
 
-    dotnet add package Laveyana.Maui.UI --version 0.26.11.4
+    dotnet add package Laveyana.Maui.UI --version 0.26.12.1
 
 Add the corresponding optional platform package when your app uses it. The version convention is v.YY.MM.vv. Use source project references to try APIs from an unreleased branch.
 
