@@ -224,6 +224,10 @@ Scroll and size changes that leave the same rows visible do not rebind them. Exp
 
 </details>
 
+### Overlay backdrop
+
+Place `UiOverlayBackdrop` below the window’s overlay layers. Call `SetOpen` with the stack’s visibility and drive `Advance` on the existing display clock. `Finish` applies the target immediately when display updates are suspended. The backdrop leaves input handling with the host.
+
 ### Notifications and display updates
 
 `UiNotificationHost` displays notifications inside an application-owned `Grid`. Update progress or complete a running notification without replacing the host.
