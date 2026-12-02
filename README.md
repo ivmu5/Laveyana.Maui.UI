@@ -1,70 +1,377 @@
 # Laveyana.Maui.UI
 
-Reusable .NET MAUI controls, themes, settings, layout primitives and platform adapters. The core package targets .NET 10. The optional packages integrate with Windows WinUI and Android. [Русская документация](README.ru.md)
+English | [Русский](README.ru.md)
 
-## Packages
+Reusable controls, design primitives and platform integrations for .NET MAUI 10.
 
-| Package | Use |
-| --- | --- |
-| Laveyana.Maui.UI | Themes, palettes, appearance settings, controls, notifications, layout and animation |
-| Laveyana.Maui.UI.Windows | Window chrome, caption layout and native Windows controls |
-| Laveyana.Maui.UI.Android | Android display callbacks and graphics view helpers |
+Laveyana.Maui.UI is a C# toolkit built on native MAUI views. It helps applications share themes, typography, settings, layout and display-update logic while keeping their own navigation, data and business logic. The portable core can be used independently of the optional Windows and Android packages.
 
-    dotnet add package Laveyana.Maui.UI --version 0.26.12.1
+[NuGet](https://www.nuget.org/packages/Laveyana.Maui.UI/) · [Releases](https://github.com/ivmu5/Laveyana.Maui.UI/releases) · [CI](https://github.com/ivmu5/Laveyana.Maui.UI/actions/workflows/verify.yml) · [MIT](LICENSE)
 
-Add the corresponding optional platform package when your app uses it. The version convention is v.YY.MM.vv. Use source project references to try APIs from an unreleased branch.
+**Contents:** [Features](#features) · [Installation](#installation) · [Quick start](#quick-start) · [Architecture](#architecture) · [Public API](#public-api) · [Lifecycle and limitations](#lifecycle-and-limitations) · [Repository and extension points](#repository-and-extension-points) · [Testing and contributing](#testing-and-contributing) · [Documentation and license](#documentation-and-license)
 
-## Setup
+## Features
 
-    using Laveyana.Maui.UI;
-    using Laveyana.Maui.UI.Themes;
+- Create C# UI with composable factories, fluent extensions and standard MAUI binding.
+- Apply semantic colors, system/light/dark/AMOLED themes, custom palettes and consistent text roles.
+- Build settings panels, lazy sections and tabs, numeric inputs, HSV color selection and appearance editors.
+- Compose adaptive card grids and fixed-height virtual lists; reuse geometry helpers for trees, rails, swipes and popup placement.
+- Display in-app notifications with progress, actions and compact states; coordinate animations and display subscriptions.
+- Integrate custom WinUI window chrome or Android screen, system bar and display callback APIs when needed.
 
-    return MauiApp.CreateBuilder()
-        .UseMauiApp<App>()
-        .UseLaveyanaMauiUi(new UiThemeSettings
-        {
-            Mode = UiThemeMode.System,
-            Preset = UiPalettePreset.Laveyana
-        })
-        .Build();
+## Installation
 
-Use the fluent factories under Controls.Ui for consistent typography and colors. Apply the theme manager after initializing application resources. Theme settings cover system, light, dark and AMOLED palettes, and a custom palette. See the [appearance, settings and window examples](README.ru.md).
+Use a .NET 10 MAUI project with the workloads for its target platforms. The repository builds against Microsoft.Maui.Controls 10.0.120; align the consuming app's MAUI dependencies accordingly.
 
-## Lists, notifications and display updates
+| Package | Target framework | Purpose |
+| --- | --- | --- |
+| [Laveyana.Maui.UI](https://www.nuget.org/packages/Laveyana.Maui.UI/) | `net10.0` | Portable core for MAUI Windows, Android, iOS and Mac Catalyst |
+| [Laveyana.Maui.UI.Windows](https://www.nuget.org/packages/Laveyana.Maui.UI.Windows/) | `net10.0-windows10.0.19041.0` | Optional native window chrome and notification style |
+| [Laveyana.Maui.UI.Android](https://www.nuget.org/packages/Laveyana.Maui.UI.Android/) | `net10.0-android` | Optional Android display and window integration; API 23+ |
 
-UiVirtualList realizes a viewport of fixed-height rows with an overscan margin. Supply distinct row models and a release callback for subscriptions attached by the binder. Use a CollectionView for variable row heights. The viewport calculation remains separate from application data and tree semantics. Bind callbacks that call Refresh are coalesced to one follow-up pass. Model replacements requested by a callback remain observable.
 
-    var list = new UiVirtualList<DocumentRow, Label>(44,
-        () => new Label(), (row, item, _) => row.Text = item.Title);
-    list.SetItems(documents);
+```bash
+dotnet add package Laveyana.Maui.UI
+```
 
-UiNotificationHost provides transient messages, progress, actions and compact feedback. UiColorPicker can receive the app's pointer router, and UiNumberRange centralizes numeric validation. Neither needs a playback dependency.
+Add platform packages only to the matching targets. All three are released together; use the same published version. Version numbers follow `v.YY.MM.vv` rather than SemVer; major zero indicates an API that may change. The Git tag uses a `v` prefix, the NuGet version does not.
 
-UiFrameScheduler shares one display source among the controls on an owning UI thread. Each subscription can choose an update limit. Dispose subscriptions when content becomes inactive, or dispose the scheduler when leaving the window. Callbacks may cancel themselves. Update counts do not represent frames presented by the operating system. [Frame scheduler and list contracts](docs/frame-scheduler-and-lists.md)
+<details>
+<summary>Multi-target project references</summary>
 
-The independent Android Showcase exercises 100 to 50,000 rows, the HSV picker, notifications, and two independently limited display subscribers.
+```xml
+<!-- Example: use the same published version for all packages. -->
+<PropertyGroup>
+  <LaveyanaUiVersion>0.26.12.1</LaveyanaUiVersion>
+</PropertyGroup>
+<ItemGroup>
+  <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
+  <PackageReference Include="Laveyana.Maui.UI.Windows"
+                    Version="[$(LaveyanaUiVersion)]"
+                    Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'" />
+  <PackageReference Include="Laveyana.Maui.UI.Android"
+                    Version="[$(LaveyanaUiVersion)]"
+                    Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'" />
+</ItemGroup>
+```
 
-    dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj -c Release
+</details>
 
-### Typography
+## Quick start
 
-`UiTypography` applies semantic roles to labels and buttons. Titles can use two lines, prose wraps at word boundaries, and numbers stay on one line. The user's system text scale is retained. Application overrides can adjust font, spacing and the number of lines without tying these rules to a theme or page.
+For shared dynamic theme resources, register the theme manager in the MAUI builder using [`UseLaveyanaMauiUi`](src/Laveyana.Maui.UI/UiRegistration.cs). The app retains its existing font, service and lifecycle configuration.
 
 ```csharp
-var typography = new UiTypography("Inter", role =>
+using Laveyana.Maui.UI;
+using Laveyana.Maui.UI.Themes;
+
+// MauiProgram.CreateMauiApp()
+var builder = MauiApp.CreateBuilder();
+builder.UseMauiApp<App>()
+    .UseLaveyanaMauiUi(new UiThemeSettings
+    {
+        Mode = UiThemeMode.System,
+        Preset = UiPalettePreset.Laveyana
+    });
+return builder.Build();
+```
+
+Attach the manager after the application's resources are initialized (for a XAML-based application):
+
+```csharp
+using Laveyana.Maui.UI.Themes;
+
+public partial class App : Application
+{
+    public App(UiThemeManager themes)
+    {
+        InitializeComponent();
+        themes.Attach(this);
+    }
+}
+```
+
+The [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) factories return ordinary MAUI views. Use them with other views or your own controls; apply [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) explicitly when role-based text styling is needed.
+
+```csharp
+using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Design;
+using Laveyana.Maui.UI.Fluent;
+
+var typography = new UiTypography();
+var title = Ui.Text("Documents").WithMargin(0, 8);
+typography.Apply(title, UiTextRole.SectionTitle);
+
+var count = Ui.Number("Page size", 10, 100, 25, step: 5);
+var card = Ui.Card(Ui.Stack(8, title, count));
+
+var grid = Ui.Cards(maximumColumns: 2, minimumColumnWidth: 280);
+grid.SetCards([card, Ui.Card(Ui.Text("Recent documents"))]);
+```
+
+Set the returned grid as a page's content or add it to an existing layout. DI is optional for standalone controls and geometry utilities; it is not a requirement for using the entire toolkit.
+
+## Architecture
+
+
+```text
+MAUI application
+  |-- Laveyana.Maui.UI
+  |     |-- Themes / Design / Fluent / Controls
+  |     |-- Layout / Settings / Navigation / Notifications
+  |     `-- Animation / Display / Graphics / Input
+  |-- Laveyana.Maui.UI.Windows --> core + WinUI
+  `-- Laveyana.Maui.UI.Android --> core + Android
+```
+
+The two platform packages depend on the core, not the reverse. No application-specific assemblies, database or required persistence layer are part of the dependency graph.
+
+| Subsystem | Responsibility and entry points |
+| --- | --- |
+| Design and themes | Calculate semantic colors and publish MAUI resources; supply typography independently of theme: [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) |
+| Composition and input | Compose standard views and adapt layout: [`UiAdaptiveGrid`](src/Laveyana.Maui.UI/Layout/UiAdaptiveGrid.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiFluentExtensions`](src/Laveyana.Maui.UI/Fluent/UiFluentExtensions.cs) |
+| Settings and feedback | Own local view state, expose changes to the host app: [`UiSettingsPanel`](src/Laveyana.Maui.UI/Settings/UiSettingsPanel.cs), [`UiTabHost`](src/Laveyana.Maui.UI/Navigation/UiTabHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs) |
+| Motion and display | Finite view animations and shared display ticks: [`UiAnimator`](src/Laveyana.Maui.UI/Animation/UiMotion.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiVisibilityState`](src/Laveyana.Maui.UI/Display/UiVisibilityState.cs) |
+| Platform adapters | Native window and display access: [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidFrameLoop`](src/Laveyana.Maui.UI.Android/Display/UiAndroidFrameLoop.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) |
+
+<details>
+<summary>Key execution paths</summary>
+
+```text
+UseLaveyanaMauiUi -> UiThemeManager.Attach / Apply -> UiTheme.Create
+  -> Application.Resources -> dynamic color / brush resources
+
+UiVirtualList.SetItems -> RefreshCore -> UiVirtualListMath.Range
+  -> UpdateVisible -> create / bind / release
+
+UiFrameScheduler.Subscribe -> source factory -> Tick
+  -> UiDisplayFrameClock.TryAdvance -> subscriber
+  -> last subscription disposed -> source disposed
+```
+
+The resource manager recalculates colors from settings and the requested platform theme. The list stores a snapshot of model references and realizes only a viewport plus overscan. The scheduler does not render views itself: it delivers elapsed seconds to application callbacks.
+
+</details>
+
+## Public API
+
+### Appearance and settings
+
+Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
+
+```csharp
+using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Settings;
+
+// themes is the application's UiThemeManager.
+var editor = Ui.Appearance(themes.Settings);
+editor.SettingsChanged += (_, next) =>
+{
+    themes.Apply(next);
+    UiThemePreferences.Save(next, "example.ui");
+};
+
+var settings = Ui.Settings()
+    .Section("Appearance", () => editor)
+    .Section("About", () => Ui.Text("Document browser"));
+```
+
+To restore saved settings, pass `UiThemePreferences.Load("example.ui")` to `themes.Attach`. Use a separate prefix for independent preference sets. Settings sections and tabs construct content on demand and retain the created view.
+
+<details>
+<summary>Typography, inputs and bindings</summary>
+
+`UiTypography` defines roles for page/section titles, item titles, body, secondary text, captions, actions and numbers. It applies font attributes, wrapping and automatic system font scaling; line height and maximum lines are applied to labels. Override roles with a style provider. [`UiDesignTokens`](src/Laveyana.Maui.UI/Design/UiDesignTokens.cs) supplies factory defaults independently of typography.
+
+```csharp
+using Laveyana.Maui.UI.Design;
+
+// Use an alias registered by the host application's font configuration.
+var typography = new UiTypography("AppFont", role =>
     role == UiTextRole.ItemTitle
         ? UiTypography.Default(role) with { FontSize = 15 }
         : UiTypography.Default(role));
-var title = new Label { Text = item.Name };
-typography.Apply(title, UiTextRole.ItemTitle);
+typography.Apply(new Label { Text = "Document title" }, UiTextRole.ItemTitle);
 ```
 
-Changing the size or scroll position of a `UiVirtualList` within the same range does not rebind the rows. Call `Refresh()` after changing properties on the same models. `SetItems` updates the visible bindings and releases the previous model before reusing a row.
+[`UiNumberInput`](src/Laveyana.Maui.UI/Controls/UiNumberInput.cs) exposes a bindable `Value`, range normalization and reset. [`UiColorPicker`](src/Laveyana.Maui.UI/Controls/UiColorPicker.cs) provides color selection and an optional pointer adapter. [`UiBindingExtensions`](src/Laveyana.Maui.UI/Fluent/UiBindingExtensions.cs) builds standard MAUI bindings from expressions; it is not a separate state or observation framework.
 
-## Verification and release
+</details>
 
-    dotnet test tests/Laveyana.Maui.UI.Tests -c Release
+### Virtualized lists
 
-Verify builds the Windows, Android and portable package consumers. It also builds the Android Showcase. Package publication uses NuGet Trusted Publishing after the configured GitHub Release workflow. Read the [release policy](docs/publishing.ru.md) before changing the coordinated package version.
+`UiVirtualList<TItem, TRow>` realizes fixed-height rows and reuses their views as the viewport changes. Supply distinct non-null model instances, a row factory and a binding callback.
 
-[Architecture](docs/architecture.ru.md) · [Platform support](docs/platforms.ru.md) · [Source migration](docs/migration.ru.md)
+```csharp
+using Laveyana.Maui.UI.Layout;
+
+var list = new UiVirtualList<DocumentRow, Label>(
+    rowHeight: 44,
+    create: () => new Label { VerticalTextAlignment = TextAlignment.Center },
+    bind: (label, item, _) => label.Text = item.Title);
+list.SetItems([new("First document"), new("Second document")]);
+
+// Application model, declared at type scope:
+sealed record DocumentRow(string Title);
+```
+
+Use `SetItems` to replace the model snapshot and `Refresh` after mutating existing model properties. Provide the optional `release` callback to detach old model subscriptions before reuse. A binding callback must also be safe to repeat for the same model.
+
+<details>
+<summary>Virtualization contract</summary>
+
+Scroll and size changes that leave the same rows visible do not rebind them. Explicit refreshes and replacements do. Reentrant refresh requests are coalesced, and pending model replacements are handled in a follow-up pass. Rows leaving the viewport are released, then pooled; shrinking the viewport bounds the unused pool. Unloading releases all active bindings and clears the pool. `RealizedCount` reports the number of attached rows. For variable-height content use MAUI `CollectionView`.
+
+</details>
+
+### Notifications and display updates
+
+`UiNotificationHost` displays notifications inside an application-owned `Grid`. Update progress or complete a running notification without replacing the host.
+
+```csharp
+using Laveyana.Maui.UI.Notifications;
+
+// Keep this host for the lifetime of the owning Grid.
+var notifications = new UiNotificationHost(root);
+var job = notifications.ShowNotification("Import", "Reading documents", running: true);
+job.Update("Processing documents", progress: 0.45);
+job.Complete("Import", "Completed", retain: true);
+```
+
+Use `UiAnimator` for finite fade, translation and custom animations, or `UiFrameScheduler` for display-driven components. Each subscriber has its own update limit and shares a single source owned by the scheduler.
+
+<details>
+<summary>Shared Android frame source</summary>
+
+```csharp
+using Laveyana.Maui.UI.Animation;
+using Laveyana.Maui.UI.Android.Display;
+
+// Android: create, subscribe and dispose on the UI thread.
+var scheduler = new UiFrameScheduler(tick =>
+    UiAndroidFrameLoop.Start(tick)
+        ?? throw new InvalidOperationException("No display source."));
+var subscription = scheduler.Subscribe(elapsed =>
+    graphicsView.Invalidate(), framesPerSecond: 60);
+
+// On view/window teardown:
+subscription.Dispose();
+scheduler.Dispose();
+```
+
+The example assumes an existing `GraphicsView` and an Android UI thread. In a real view, retain the scheduler and subscription until the content is no longer active. `framesPerSecond: 0` accepts every available source tick. Callback counts are not GPU presentation measurements.
+
+</details>
+
+### Platform integration
+
+Windows provides a configurable caption, native drag regions, tabs, window buttons and fullscreen behavior. Android provides [`UiAndroidWindow`](src/Laveyana.Maui.UI.Android/Windowing/UiAndroidWindow.cs) for system bars and show-when-locked behavior, alongside the display callback and screen monitor. Use these APIs only in the relevant target.
+
+<details>
+<summary>Windows window chrome</summary>
+
+```csharp
+#if WINDOWS
+using Laveyana.Maui.UI.Windows.Windowing;
+using Microsoft.Maui.LifecycleEvents;
+
+// In MauiProgram, before builder.Build():
+builder.ConfigureLifecycleEvents(events => events.AddWindows(windows =>
+    windows.OnPlatformWindowSubclassed((native, _) => UiWindowsChrome.Prepare(native))));
+
+// After the MAUI Window has its native handler:
+var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
+{
+    Title = "Document browser",
+    Height = 44
+});
+#endif
+```
+
+Keep the returned `UiWindowsChrome` instance with the window. `Attach` may return null if title bar customization, the handler or the required presenter is unavailable. Use the application's normal title bar in that case. Apply theme changes with `ApplyTheme`, synchronize navigation with `SetActiveTab`, reserve `ContentInset` in the layout, and release owned subscriptions on teardown. F11 toggles fullscreen; Escape exits it.
+
+</details>
+
+## Lifecycle and limitations
+
+- UI objects, theme resources, frame subscriptions and platform callbacks belong to their owning UI thread. The toolkit does not provide general-purpose thread synchronization.
+- Dispose a theme manager when its owner ends, notification hosts with their containers, and frame schedulers/subscriptions when visual updates are no longer needed. The last scheduler subscription releases the source; callbacks may remove themselves.
+- A frame-rate limit controls requested updates, not the actual display refresh rate or presented FPS. `UiVisibilityState` represents render availability; the application supplies lifecycle changes. On Android, `UiAndroidScreenMonitor` connects Activity and screen events.
+- The core is portable; the Windows and Android adapters are not available on Apple targets. Compile checks do not replace device testing of layout, input, accessibility and native window behavior.
+- Some built-in labels and accessibility descriptions are currently in Russian; not all controls expose localization overrides. Fixed-height lists need appropriate row sizing at large system text scales.
+
+<details>
+<summary>Android lifecycle and screen behavior</summary>
+
+Own one screen monitor per Activity: `Start` in OnStart, `SetResumed(true/false)` in OnResume/OnPause, `Stop` in OnStop and `Dispose` in OnDestroy. Subscribe to `State.RenderAvailabilityChanged` to react to availability. [`UiScreen`](src/Laveyana.Maui.UI/Display/UiScreen.cs) provides keep-awake control; it does not unlock a device. Show-when-locked does not bypass authentication or background launch restrictions. The application remains responsible for sensitive content and for restoring screen settings.
+
+</details>
+
+## Repository and extension points
+
+
+```text
+src/
+  Laveyana.Maui.UI/
+  Laveyana.Maui.UI.Windows/
+  Laveyana.Maui.UI.Android/
+examples/Laveyana.Maui.UI.Showcase/
+tests/
+  Laveyana.Maui.UI.Tests/
+  Laveyana.Maui.UI.Smoke/
+docs/
+tools/
+.github/workflows/
+```
+
+The `src/` projects contain the public libraries; `examples/` contains an independent Android showcase; `tests/` contains portable tests and platform compilation consumers. Documentation and verification scripts live in `docs/`, `tools/` and `.github/workflows/`.
+
+| Change | Start with | Related tests |
+| --- | --- | --- |
+| Theme or palette | [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs) | [`ThemeAndNumberTests`](tests/Laveyana.Maui.UI.Tests/ThemeAndNumberTests.cs), [`VisibilityAndPaletteTests`](tests/Laveyana.Maui.UI.Tests/VisibilityAndPaletteTests.cs) |
+| Typography or factory defaults | [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs), [`UiDesignTokens`](src/Laveyana.Maui.UI/Design/UiDesignTokens.cs) | [`TypographyTests`](tests/Laveyana.Maui.UI.Tests/TypographyTests.cs) |
+| List reuse or geometry | [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiVirtualListMath`](src/Laveyana.Maui.UI/Layout/UiVirtualListMath.cs) | [`VirtualListTests`](tests/Laveyana.Maui.UI.Tests/VirtualListTests.cs), [`GeometryTests`](tests/Laveyana.Maui.UI.Tests/GeometryTests.cs) |
+| Frame delivery or cadence | [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDisplayFrameClock`](src/Laveyana.Maui.UI/Animation/UiDisplayFrameClock.cs) | [`FrameSchedulerTests`](tests/Laveyana.Maui.UI.Tests/FrameSchedulerTests.cs), [`SharedDisplayTests`](tests/Laveyana.Maui.UI.Tests/SharedDisplayTests.cs) |
+| Platform chrome or screen behavior | [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) | [Smoke](tests/Laveyana.Maui.UI.Smoke) |
+
+## Testing and contributing
+
+The repository uses the .NET SDK specified in [global.json](global.json). Run the portable NUnit suite on Linux or Windows without installing platform workloads:
+
+```bash
+dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release
+```
+
+| Project | Scope |
+| --- | --- |
+| [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Theme and contrast calculation, ranges, geometry, typography, virtualization and frame subscription invariants. |
+| [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | MAUI consumer compilation against the core and the relevant platform adapter; requires the corresponding workload. |
+| [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Android example with 100–50,000 rows, notifications, a color picker and two independently limited frame subscriptions. |
+
+The [Verify workflow](.github/workflows/verify.yml) runs tests, validates version/workflow rules, builds Windows and Android consumers, and packs candidates. [Extended Regression](.github/workflows/extended-regression.yml) repeats tests and adds Apple compile checks on a schedule or by manual request.
+
+<details>
+<summary>Android example and compile checks</summary>
+
+```bash
+# Android workload required
+dotnet build tests/Laveyana.Maui.UI.Smoke/Laveyana.Maui.UI.Smoke.csproj -c Release -p:SmokeTargetFramework=net10.0-android
+dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj -c Release
+```
+
+For Windows use `SmokeTargetFramework=net10.0-windows10.0.19041.0` on a Windows machine with MAUI support. Apple targets use `net10.0-ios` or `net10.0-maccatalyst` on macOS with the corresponding workloads and Xcode. Use the showcase on a device for interaction and rendering checks; update counters do not measure displayed FPS.
+
+</details>
+
+Issues and pull requests are welcome. Include the platform, SDK and package versions, a minimal reproduction, and expected versus actual behavior for a bug report. Keep platform-specific code in the appropriate adapter, add regression tests for changed behavior, and document public API changes in both language versions. Release versions are coordinated in `Directory.Build.props` and published through the repository's verified release workflow; routine contributions do not require a version bump.
+
+## Documentation and license
+
+- [Frame scheduler and lists](docs/frame-scheduler-and-lists.md)
+- [Shared display controls](docs/shared-display-controls.md)
+- [Platform support (Russian)](docs/platforms.ru.md)
+- [Windows integration (Russian)](docs/windowing.ru.md)
+- [Versioning (Russian)](docs/versioning.ru.md)
+- [Publishing (Russian)](docs/publishing.ru.md)
+
+Laveyana.Maui.UI is distributed under the [MIT License](LICENSE), copyright © 2026 ivmu5. The main external dependency is [Microsoft.Maui.Controls](https://www.nuget.org/packages/Microsoft.Maui.Controls/10.0.120) ([.NET MAUI license](https://github.com/dotnet/maui/blob/main/LICENSE.TXT), MIT). The Windows adapter uses WinUI / Windows App SDK through the platform workload; the [Windows App SDK source license](https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE) is MIT, while distributed SDK components have their own applicable terms. The Android adapter uses AndroidX Core through the workload; [Xamarin.AndroidX.Core](https://www.nuget.org/packages/Xamarin.AndroidX.Core/) bindings are MIT and the upstream AndroidX library is Apache-2.0. Preserve applicable copyright, license and NOTICE materials when redistributing third-party components. Test-only dependencies are not direct dependencies of the published library packages.
