@@ -62,5 +62,51 @@ public sealed class VirtualListTests
         Assert.That(list.RealizedCount, Is.EqualTo(1));
     }
 
+    [Test]
+    public void RelayoutWithinTheSameViewportDoesNotBindAgain()
+    {
+        int binds = 0;
+        var list = new UiVirtualList<Item, Label>(40, static () => new Label(), (_, _, _) => binds++);
+        ((IView)list).Arrange(new Rect(0, 0, 320, 241));
+        list.SetItems(Enumerable.Range(0, 24).Select(i => new Item(i)).ToArray());
+        int first = binds;
+        ((IView)list).Arrange(new Rect(0, 0, 280, 242));
+        Assert.That(binds, Is.EqualTo(first));
+        list.Refresh();
+        Assert.That(binds, Is.EqualTo(first + list.RealizedCount));
+    }
+
+    [Test]
+    public void KeepsRealizedRowsAndReleasesOnlyReplacedBindings()
+    {
+        int created = 0;
+        int released = 0;
+        var list = new UiVirtualList<Item, Label>(40, () => { created++; return new Label(); },
+            (row, item, _) => row.Text = item.Index.ToString(), _ => released++);
+        ((IView)list).Arrange(new Rect(0, 0, 320, 241));
+        var first = new Item(0);
+        list.SetItems([first, new(1)]);
+        list.SetItems([first, new(42)]);
+        Assert.That(created, Is.EqualTo(2));
+        Assert.That(released, Is.EqualTo(1));
+        Assert.That(list.Items[1].Index, Is.EqualTo(42));
+    }
+
+    [Test]
+    public void ReplacingAnIdenticalSnapshotFromBindDoesNotLoop()
+    {
+        var items = new[] { new Item(4) };
+        int binds = 0;
+        UiVirtualList<Item, Label>? list = null;
+        list = new(40, static () => new Label(), (_, _, _) =>
+        {
+            if (++binds > 2) throw new InvalidOperationException("Identical model replacement did not converge.");
+            list!.SetItems(items);
+        });
+        ((IView)list).Arrange(new Rect(0, 0, 320, 241));
+        list.SetItems(items);
+        Assert.That(binds, Is.EqualTo(2));
+    }
+
     private sealed record Item(int Index);
 }

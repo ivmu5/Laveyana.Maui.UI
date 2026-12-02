@@ -58,12 +58,25 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
             if (item is null) throw new ArgumentException("Items must not be null.", nameof(items));
             if (!seen.Add(item)) throw new ArgumentException("Items must be distinct instances.", nameof(items));
         }
+        if (_refreshing && SameReferences(snapshot, _pendingItems ?? _items))
+        {
+            _rebindAgain = true;
+            return;
+        }
         _pendingItems = snapshot;
         RefreshCore(stateChanged: true);
     }
 
     /// <summary>Rebinds visible rows. Requests made by callbacks are coalesced.</summary>
     public void Refresh() => RefreshCore(stateChanged: false);
+
+    private static bool SameReferences(IReadOnlyList<TItem> left, IReadOnlyList<TItem> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (int i = 0; i < left.Count; i++)
+            if (!ReferenceEquals(left[i], right[i])) return false;
+        return true;
+    }
 
     private void RefreshCore(bool stateChanged)
     {
@@ -77,26 +90,30 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
         try
         {
             bool allowRebind = true;
+            bool rebind = !stateChanged;
             do
             {
                 _refreshAgain = false;
                 _rebindAgain = false;
+                IReadOnlyList<TItem>? previous = null;
                 if (_pendingItems is { } items)
                 {
                     _pendingItems = null;
-                    DetachAll();
+                    previous = _items;
                     _items = items;
-                    _canvas.HeightRequest = UiVirtualListMath.Extent(items.Length, _rowHeight, _spacing);
+                    double extent = UiVirtualListMath.Extent(items.Length, _rowHeight, _spacing);
+                    if (_canvas.HeightRequest != extent) _canvas.HeightRequest = extent;
                 }
                 if (_unloaded)
                 {
                     DetachAll();
                     _pool.Clear();
                 }
-                else UpdateVisible();
+                else UpdateVisible(rebind, previous);
                 // Honor a nested explicit refresh once. Otherwise a bind
                 // callback that always requests a rebind never yields control.
-                if (!_refreshAgain && _rebindAgain && allowRebind)
+                rebind = _rebindAgain && allowRebind;
+                if (rebind)
                 {
                     allowRebind = false;
                     _refreshAgain = true;
@@ -106,7 +123,7 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
         finally { _refreshing = false; }
     }
 
-    private void UpdateVisible()
+    private void UpdateVisible(bool rebind, IReadOnlyList<TItem>? previous)
     {
         var (first, end) = UiVirtualListMath.Range(_items.Count, ScrollY, Height, _rowHeight, _spacing, _overscan);
         _outside.Clear();
@@ -130,8 +147,13 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
                 _canvas.Children.Add(row);
                 _visible.Add(index, row);
                 AbsoluteLayout.SetLayoutBounds(row, new Rect(0, index * (_rowHeight + _spacing), 1, _rowHeight));
+                _bind(row, _items[index], index);
+                continue;
             }
-            _bind(row, _items[index], index);
+            if (previous is not null && !ReferenceEquals(previous[index], _items[index]))
+                _release(row);
+            if (rebind || previous is not null)
+                _bind(row, _items[index], index);
         }
         while (_pool.Count > end - first) _pool.Pop();
     }
