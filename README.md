@@ -224,6 +224,23 @@ Scroll and size changes that leave the same rows visible do not rebind them. Exp
 
 </details>
 
+### List search and sorting
+
+Register searchable fields and typed sort criteria with `UiListQueryBuilder<T>`. Build a snapshot when the underlying items change. Reuse it for successive queries and pass a cancellation token when the user types again. The caller owns the list, settings persistence, and translated menu text.
+
+```csharp
+var search = new UiListQueryBuilder<DocumentRow>()
+    .SearchBy("title", row => row.Title)
+    .SortBy("title", row => row.Title, StringComparer.CurrentCultureIgnoreCase)
+    .Build(documents);
+
+var rows = await search.ApplyAsync(
+    new() { Text = userQuery, SortBy = "title" },
+    TimeSpan.FromMilliseconds(125), cancellationToken);
+```
+
+`UiListActionBar` places the application-provided sort button, search settings button, query field, and optional edit button in that order. Bind query results to a virtualized list or a MAUI `CollectionView`.
+
 ### Notifications and display updates
 
 `UiNotificationHost` displays notifications inside an application-owned `Grid`. Update progress or complete a running notification without replacing the host.

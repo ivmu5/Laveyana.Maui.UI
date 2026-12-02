@@ -224,6 +224,23 @@ sealed record DocumentRow(string Title);
 
 </details>
 
+### Поиск и сортировка списков
+
+Регистрируйте поля поиска и типизированные критерии сортировки через `UiListQueryBuilder<T>`. Пересоздавайте снимок при изменении исходных данных. При очередном вводе переиспользуйте снимок и отменяйте устаревшие запросы через токен. Приложение отвечает за хранение настроек и локализацию меню.
+
+```csharp
+var search = new UiListQueryBuilder<DocumentRow>()
+    .SearchBy("title", row => row.Title)
+    .SortBy("title", row => row.Title, StringComparer.CurrentCultureIgnoreCase)
+    .Build(documents);
+
+var rows = await search.ApplyAsync(
+    new() { Text = userQuery, SortBy = "title" },
+    TimeSpan.FromMilliseconds(125), cancellationToken);
+```
+
+`UiListActionBar` располагает переданные приложением кнопки сортировки и настроек поиска, поле запроса и необязательную кнопку редактирования в одной строке. Результат можно назначать виртуализированному списку или `CollectionView`.
+
 ### Уведомления и визуальные обновления
 
 `UiNotificationHost` показывает уведомления внутри принадлежащего приложению `Grid`. Обновляйте прогресс или завершайте активное уведомление без замены контейнера.
