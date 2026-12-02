@@ -1,210 +1,377 @@
 # Laveyana.Maui.UI
 
-Открытый набор переиспользуемых компонентов и Fluent API для **.NET MAUI 10**. Единый дизайн-фундамент приложений Laveyana на Windows, Android, iOS и Mac Catalyst.
+[English](README.md) | Русский
 
-**Версия исходников: `0.26.12.1` (глобальная версия 0, предварительная разработка).** До стабильной версии 1 API может изменяться. Доступность пакетов определяется завершением публикации NuGet.
+Переиспользуемые компоненты, средства оформления и платформенные интеграции для .NET MAUI 10.
 
-## Зачем нужен пакет
+Laveyana.Maui.UI — библиотека на C#, построенная на штатных элементах MAUI. Она позволяет приложениям использовать общие темы, типографику, настройки, компоновку и механизмы визуальных обновлений, сохраняя собственную навигацию, данные и предметную логику. Платформонезависимое ядро можно использовать отдельно от дополнительных пакетов Windows и Android.
 
-- Единый внешний вид приложения без зависимости от его предметной области.
-- Темы: системная / светлая / тёмная / AMOLED, палитры Laveyana, Ocean, Warm и Mint, свои цвета, контрастные роли.
-- Fluent-расширения над нативными MAUI-элементами: размеры, отступы, цвета, сетки, обработчики, привязки.
-- Числовое поле настроек (ввод, ползунок, сброс, нормализация, двусторонний binding).
-- Цветовой редактор HSV, готовый редактор оформления, ленивые группы настроек и вкладки.
-- Адаптивная сетка карточек и виртуализированный список **фиксированной** высоты строк.
-- Анимации по запросу (без бесконечного таймера), настройки частоты кадров и отключения эффектов.
-- Отдельное Windows-расширение: заголовок окна, интерактивные вкладки, F11, показ при наведении курсора сверху в полноэкранном режиме.
+[NuGet](https://www.nuget.org/packages/Laveyana.Maui.UI/) · [Релизы](https://github.com/ivmu5/Laveyana.Maui.UI/releases) · [CI](https://github.com/ivmu5/Laveyana.Maui.UI/actions/workflows/verify.yml) · [MIT](LICENSE)
 
-## Пакеты
+**Содержание:** [Возможности](#возможности) · [Установка](#установка) · [Быстрый старт](#быстрый-старт) · [Архитектура](#архитектура) · [Публичный API](#публичный-api) · [Жизненный цикл и ограничения](#жизненный-цикл-и-ограничения) · [Репозиторий и точки расширения](#репозиторий-и-точки-расширения) · [Тестирование и участие в разработке](#тестирование-и-участие-в-разработке) · [Документация и лицензия](#документация-и-лицензия)
 
-| NuGet ID | Сборка | Целевая платформа | Назначение |
-|---|---|---|---|
-| `Laveyana.Maui.UI` | `Laveyana.Maui.UI.dll` | `net10.0` | Общие компоненты для MAUI Windows / Android / iOS / Mac Catalyst |
-| `Laveyana.Maui.UI.Windows` | `Laveyana.Maui.UI.Windows.dll` | `net10.0-windows10.0.19041.0` | **Опциональный** нативный заголовок WinUI |
+## Возможности
 
-Платформенные пакеты ссылаются на основной; обратной зависимости нет. Пакеты не зависят от приложений-потребителей. В проекте нет собственной БД и обязательного хранилища настроек.
-
-## Версионирование
-
-Формат: **`v.YY.MM.vv`** — глобальная версия, две цифры года, месяц с ведущим нулём и номер опубликованного выпуска в этом месяце (начиная с 1). Например, `0.26.11.4` → `0.26.11.5` → `0.26.12.1`. Git-тег содержит префикс `v`: `v0.26.12.1`, а свойство `Version` и версия NuGet префикса не содержат. Все три пакета выпускаются с одной версией.
-
-**Важно:** схема отличается от SemVer. NuGet поддерживает четыре числовых компонента, но удаляет ведущие нули: тег `v0.27.01.1` создаст пакет `0.27.1.1`. Версия `0.*` сама по себе не помечается NuGet как prerelease. Подробности — в [правилах версионирования](docs/versioning.ru.md).
+- Создавайте интерфейс на C# с помощью компонуемых фабрик, Fluent-расширений и стандартных привязок MAUI.
+- Используйте семантические цвета, системную, светлую, тёмную и AMOLED-темы, собственные палитры и единые роли текста.
+- Создавайте панели настроек, ленивые разделы и вкладки, числовые поля, HSV-пикеры и редакторы оформления.
+- Компонуйте адаптивные сетки карточек и виртуализированные списки фиксированной высоты; используйте общие расчёты деревьев, панелей, свайпов и расположения всплывающих элементов.
+- Показывайте внутриприкладные уведомления с прогрессом, действиями и компактными состояниями; координируйте анимации и кадровые подписки.
+- Подключайте пользовательский заголовок WinUI или API экрана, системных панелей и кадровых событий Android при необходимости.
 
 ## Установка
 
-Пока пакеты ещё не выпущены, подключайте их через `ProjectReference`. После первого релиза:
+Используйте проект .NET 10 MAUI с workloads для целевых платформ. Репозиторий собирается с Microsoft.Maui.Controls 10.0.120; согласуйте с ним зависимости MAUI приложения-потребителя.
+
+| Пакет | Целевая платформа | Назначение |
+| --- | --- | --- |
+| [Laveyana.Maui.UI](https://www.nuget.org/packages/Laveyana.Maui.UI/) | `net10.0` | Общее ядро для MAUI Windows, Android, iOS и Mac Catalyst |
+| [Laveyana.Maui.UI.Windows](https://www.nuget.org/packages/Laveyana.Maui.UI.Windows/) | `net10.0-windows10.0.19041.0` | Необязательный нативный заголовок и стиль уведомлений |
+| [Laveyana.Maui.UI.Android](https://www.nuget.org/packages/Laveyana.Maui.UI.Android/) | `net10.0-android` | Необязательная интеграция экрана и окна Android; API 23+ |
+
 
 ```bash
-dotnet add package Laveyana.Maui.UI --version 0.26.12.1
-# Только для Windows MAUI-проекта:
-dotnet add package Laveyana.Maui.UI.Windows --version 0.26.12.1
+dotnet add package Laveyana.Maui.UI
 ```
 
-### Регистрация в MauiProgram.cs
+Подключайте платформенные пакеты только к соответствующим целевым платформам. Все три выпускаются совместно; используйте одну опубликованную версию. Номера следуют схеме `v.YY.MM.vv`, а не SemVer; глобальная версия 0 означает, что API может изменяться. Git-тег содержит префикс `v`, версия NuGet — нет.
+
+<details>
+<summary>Подключение пакетов в мультиплатформенном проекте</summary>
+
+```xml
+<!-- Example: use the same published version for all packages. -->
+<PropertyGroup>
+  <LaveyanaUiVersion>0.26.12.1</LaveyanaUiVersion>
+</PropertyGroup>
+<ItemGroup>
+  <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
+  <PackageReference Include="Laveyana.Maui.UI.Windows"
+                    Version="[$(LaveyanaUiVersion)]"
+                    Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'" />
+  <PackageReference Include="Laveyana.Maui.UI.Android"
+                    Version="[$(LaveyanaUiVersion)]"
+                    Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'" />
+</ItemGroup>
+```
+
+</details>
+
+## Быстрый старт
+
+Для общих динамических ресурсов темы зарегистрируйте менеджер в MAUI builder через [`UseLaveyanaMauiUi`](src/Laveyana.Maui.UI/UiRegistration.cs). Приложение сохраняет существующую настройку шрифтов, сервисов и жизненного цикла.
 
 ```csharp
 using Laveyana.Maui.UI;
 using Laveyana.Maui.UI.Themes;
 
-return MauiApp.CreateBuilder()
-    .UseMauiApp<App>()
+// MauiProgram.CreateMauiApp()
+var builder = MauiApp.CreateBuilder();
+builder.UseMauiApp<App>()
     .UseLaveyanaMauiUi(new UiThemeSettings
     {
         Mode = UiThemeMode.System,
         Preset = UiPalettePreset.Laveyana
-    })
-    .Build();
+    });
+return builder.Build();
 ```
 
-В `Application` подключите менеджер **после создания ресурсов**:
+Подключите менеджер после инициализации ресурсов приложения (для приложения на XAML):
 
 ```csharp
 using Laveyana.Maui.UI.Themes;
-using Laveyana.Maui.UI.Settings;
 
 public partial class App : Application
 {
     public App(UiThemeManager themes)
     {
         InitializeComponent();
-        themes.Attach(this, UiThemePreferences.Load("laveyana.ui"));
+        themes.Attach(this);
     }
 }
 ```
 
-Настройки сохраняются **явно**: `UiThemePreferences.Save(themes.Settings, "laveyana.ui")`. Можно использовать собственное хранилище через `UiThemeManager.Apply(...)`.
-
-## Fluent API
+Фабрики [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) возвращают обычные представления MAUI. Используйте их вместе с другими представлениями или собственными компонентами; явно применяйте [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs), когда требуется оформление текста по ролям.
 
 ```csharp
 using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Design;
 using Laveyana.Maui.UI.Fluent;
-using Laveyana.Maui.UI.Themes;
 
-var heading = Ui.Text("Настройки", 22, UiColorRole.Text, bold: true)
-    .WithMargin(0, 8)
-    .OnTap((_, _) => System.Diagnostics.Debug.WriteLine("Нажатие"));
+var typography = new UiTypography();
+var title = Ui.Text("Documents").WithMargin(0, 8);
+typography.Apply(title, UiTextRole.SectionTitle);
 
-var port = Ui.Number("UDP-порт", 1, 65535, 9000, step: 1, showSlider: false);
-port.ValueChanged += (_, value) => System.Diagnostics.Debug.WriteLine(value);
+var count = Ui.Number("Page size", 10, 100, 25, step: 5);
+var card = Ui.Card(Ui.Stack(8, title, count));
 
-var panel = Ui.Card(Ui.Stack(10, heading, port));
-var cards = Ui.Cards(maximumColumns: 3, minimumColumnWidth: 290);
-cards.SetCards([panel, Ui.Card(Ui.Text("Сеть")), Ui.Card(Ui.Text("Модули"))]);
+var grid = Ui.Cards(maximumColumns: 2, minimumColumnWidth: 280);
+grid.SetCards([card, Ui.Card(Ui.Text("Recent documents"))]);
 ```
 
-### Привязки
+Назначьте полученную сетку содержимым страницы или добавьте в существующую компоновку. DI необязателен для самостоятельных компонентов и геометрических утилит; он не требуется для использования всей библиотеки.
 
-```csharp
-// ViewModel реализует INotifyPropertyChanged.
-var label = new Label().Bind(x => x.Text, viewModel, x => x.Title);
+## Архитектура
+
+
+```text
+MAUI application
+  |-- Laveyana.Maui.UI
+  |     |-- Themes / Design / Fluent / Controls
+  |     |-- Layout / Settings / Navigation / Notifications
+  |     `-- Animation / Display / Graphics / Input
+  |-- Laveyana.Maui.UI.Windows --> core + WinUI
+  `-- Laveyana.Maui.UI.Android --> core + Android
 ```
 
-Это стандартная MAUI Binding, а не собственная система наблюдения за состоянием. Для NativeAOT/trim следует проверить привязки отражения и рассмотреть скомпилированные XAML bindings.
+Оба платформенных пакета зависят от ядра, но не наоборот. Граф зависимостей не содержит сборок конкретных приложений, базы данных или обязательного слоя хранения.
 
-### Полный редактор оформления
+| Подсистема | Ответственность и точки входа |
+| --- | --- |
+| Оформление и темы | Расчёт семантических цветов и публикация ресурсов MAUI; независимая от темы типографика: [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) |
+| Компоновка и ввод | Компоновка стандартных представлений и адаптация размещения: [`UiAdaptiveGrid`](src/Laveyana.Maui.UI/Layout/UiAdaptiveGrid.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiFluentExtensions`](src/Laveyana.Maui.UI/Fluent/UiFluentExtensions.cs) |
+| Настройки и обратная связь | Хранение локального состояния представлений и передача изменений приложению: [`UiSettingsPanel`](src/Laveyana.Maui.UI/Settings/UiSettingsPanel.cs), [`UiTabHost`](src/Laveyana.Maui.UI/Navigation/UiTabHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs) |
+| Анимации и дисплей | Конечные анимации представлений и общие кадровые события: [`UiAnimator`](src/Laveyana.Maui.UI/Animation/UiMotion.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiVisibilityState`](src/Laveyana.Maui.UI/Display/UiVisibilityState.cs) |
+| Платформенные адаптеры | Доступ к нативному окну и дисплею: [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidFrameLoop`](src/Laveyana.Maui.UI.Android/Display/UiAndroidFrameLoop.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) |
+
+<details>
+<summary>Основные потоки выполнения</summary>
+
+```text
+UseLaveyanaMauiUi -> UiThemeManager.Attach / Apply -> UiTheme.Create
+  -> Application.Resources -> dynamic color / brush resources
+
+UiVirtualList.SetItems -> RefreshCore -> UiVirtualListMath.Range
+  -> UpdateVisible -> create / bind / release
+
+UiFrameScheduler.Subscribe -> source factory -> Tick
+  -> UiDisplayFrameClock.TryAdvance -> subscriber
+  -> last subscription disposed -> source disposed
+```
+
+Менеджер ресурсов пересчитывает цвета из настроек и запрошенной системной темы. Список хранит снимок ссылок на модели и реализует только видимую область с запасом. Планировщик не рисует представления сам: он передаёт прошедшее время в секундах обработчикам приложения.
+
+</details>
+
+## Публичный API
+
+### Оформление и настройки
+
+Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
 
 ```csharp
-var appearance = Ui.Appearance(themes.Settings);
-appearance.SettingsChanged += (_, next) =>
+using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Settings;
+
+// themes is the application's UiThemeManager.
+var editor = Ui.Appearance(themes.Settings);
+editor.SettingsChanged += (_, next) =>
 {
-    themes.Apply(next); // предпросмотр сразу
-    UiThemePreferences.Save(next, "laveyana.ui");
+    themes.Apply(next);
+    UiThemePreferences.Save(next, "example.ui");
 };
-```
 
-Редактор позволяет выбирать тему, палитру, AMOLED и пользовательские цвета через HSV + HEX. Его можно встроить в любой экран приложения; он не сохраняет настройки сам по себе.
-
-### Настройки и навигация
-
-```csharp
 var settings = Ui.Settings()
-    .Section("Интерфейс", () => Ui.Stack(8, Ui.Text("Цвета и тема")))
-    .Section("О программе", () => Ui.Text("Версия 1"));
-
-var tabs = new Laveyana.Maui.UI.Navigation.UiTabHost()
-    .Tab("Главная", () => Ui.Text("Панель управления"))
-    .Tab("Настройки", () => settings);
+    .Section("Appearance", () => editor)
+    .Section("About", () => Ui.Text("Document browser"));
 ```
 
-### Виртуализация списка
+Для восстановления сохранённых настроек передайте `UiThemePreferences.Load("example.ui")` в `themes.Attach`. Используйте отдельный префикс для независимых наборов настроек. Разделы настроек и вкладки создают содержимое по запросу и сохраняют созданное представление.
 
-Повторные вызовы Refresh из обработчиков привязки объединяются в один дополнительный проход. Замена модели из обработчика применяется отдельным обновлением.
+<details>
+<summary>Типографика, ввод и привязки</summary>
 
-```csharp
-var list = new UiVirtualList<MyItem, Label>(
-    rowHeight: 54,
-    create: () => Ui.Text(""),
-    bind: (row, item, index) => row.Text = item.Title);
-list.SetItems(myUniqueItems);
-```
-
-**Ограничения:** одна и та же ссылка на модель не должна дублироваться; высота строк постоянна; для переменной высоты предпочтителен штатный `CollectionView`. Подписки, добавленные к повторно используемым строкам, следует снимать в `release`.
-
-### Анимации
+`UiTypography` определяет роли заголовков страниц/разделов, названий объектов, основного и второстепенного текста, подписей, действий и чисел. Он применяет параметры шрифта, переносы и системное масштабирование; высота и максимальное количество строк задаются для надписей. Переопределяйте роли через поставщик стилей. [`UiDesignTokens`](src/Laveyana.Maui.UI/Design/UiDesignTokens.cs) задаёт значения фабрик независимо от типографики.
 
 ```csharp
-var animator = new Laveyana.Maui.UI.Animation.UiAnimator(
-    new() { FrameRate = Laveyana.Maui.UI.Animation.UiFrameRate.Fps120 });
-await animator.FadeAsync(panel, 0.5, TimeSpan.FromMilliseconds(200));
-await animator.SlideAsync(panel, 0, 0, TimeSpan.FromMilliseconds(260));
-```
+using Laveyana.Maui.UI.Design;
 
-Частота кадров — ограничение **запрашиваемого интервала**, не гарантия реальных 120 FPS. Вызывайте анимации на UI-потоке; обновление содержимого, которое не видно, лучше останавливать на уровне приложения.
-
-## Проверка и публикация
-
-- `.github/workflows/verify.yml`: PR + push в `master` + ручной запуск, NUnit под Linux/Windows с проверкой TRX, Windows + пользовательский smoke-проект, тестовая упаковка.
-- `.github/workflows/extended-regression.yml`: **1-го числа каждого месяца**, вручную, пять повторений NUnit, Android и Apple smoke-компиляция.
-- `.github/workflows/automatic-release.yml`: после успешного Verify на итоговом коммите объединённого PR в `master` создаёт GitHub Release новой версии.
-- `.github/workflows/publish-nuget.yml`: выпуск **только после публикации GitHub Release** (вызывается напрямую после автоматического Release или по событию ручной публикации), проверка схемы `v.YY.MM.vv`/версии/принадлежности к `master`, тесты, упаковка, OIDC NuGet Trusted Publishing.
-
-Прежде чем выпускать пакет, проверьте [инструкции по публикации](docs/publishing.ru.md) и [повторный аудит с перечнем исправленных ошибок](docs/verification.ru.md). При обычном коммите без объединения PR выпуск не начинается. После успешного объединённого PR в `master` может автоматически создаться GitHub Release и начаться публикация NuGet, **если версия в `Directory.Build.props` новая**. Каждому новому выпуску необходим новый `vv`; обновляйте версию в PR. См. [политику выпуска](docs/publishing.ru.md).
-
-## Совместимость с приложениями
-
-Рекомендации для интеграции: [docs/migration.ru.md](docs/migration.ru.md).
-
-## Документация
-
-- [Архитектура и границы ответственности](docs/architecture.ru.md)
-- [Миграция приложений на общую сборку](docs/migration.ru.md)
-- [GitHub Actions и NuGet](docs/publishing.ru.md)
-- [Правила версионирования v.YY.MM.vv](docs/versioning.ru.md)
-- [Заголовок WinUI](docs/windowing.ru.md)
-- [Статус проверки](docs/verification.ru.md)
-
-Лицензия: **MIT**, © 2026 ivmu5.
-
-## Общие параметры оформления и состояние экрана
-
-`UiDesignTokens` — базовые размеры текста, скруглений, отступов и интерактивных элементов. `Ui` использует эти значения по умолчанию. `UiScreen.SetKeepAwakeAsync` управляет запретом автоматического выключения экрана в поддерживаемых MAUI окружениях (не разблокирует устройство). `UiVisibilityState` объединяет состояние жизненного цикла и доступность экрана для остановки дорогостоящих обновлений.
-
-### Android (необязательный пакет)
-
-`Laveyana.Maui.UI.Android` подключается только на net10.0-android. `UiAndroidWindow.SetShowWhenLocked` разрешает открытой Activity оставаться поверх keyguard; `ApplySystemBars` управляет системными панелями. `UiAndroidScreenMonitor` отслеживает состояние экрана и Activity. Вызывайте Start/SetResumed/Stop/Dispose из жизненного цикла Activity. См. [платформенные API](docs/platforms.ru.md).
-
-### Типографика
-
-`UiTypography` задаёт роли для надписей и кнопок. Длинные названия могут занимать две строки, описания переносятся по словам, числа сохраняются на одной строке. Масштаб текста задаёт система. Приложение может изменить шрифт, интервал и перенос для каждой роли.
-
-```csharp
-var typography = new UiTypography("Inter", role =>
+// Use an alias registered by the host application's font configuration.
+var typography = new UiTypography("AppFont", role =>
     role == UiTextRole.ItemTitle
         ? UiTypography.Default(role) with { FontSize = 15 }
         : UiTypography.Default(role));
-var title = new Label { Text = item.Name };
-typography.Apply(title, UiTextRole.ItemTitle);
+typography.Apply(new Label { Text = "Document title" }, UiTextRole.ItemTitle);
 ```
 
-`UiVirtualList` сохраняет привязки при перемещении и изменении размера в пределах того же диапазона. После изменения свойств существующих моделей используйте `Refresh()`. При `SetItems` представление строки остаётся на месте, прежняя привязка освобождается перед заменой модели.
+[`UiNumberInput`](src/Laveyana.Maui.UI/Controls/UiNumberInput.cs) предоставляет привязываемое свойство `Value`, нормализацию диапазона и сброс. [`UiColorPicker`](src/Laveyana.Maui.UI/Controls/UiColorPicker.cs) предоставляет выбор цвета и необязательный адаптер указателя. [`UiBindingExtensions`](src/Laveyana.Maui.UI/Fluent/UiBindingExtensions.cs) формирует стандартные привязки MAUI из выражений; это не отдельная система состояния или наблюдения.
 
-## Источник кадров и демонстрация
+</details>
 
-UiFrameScheduler принимает один источник монотонных событий дисплея и обновляет несколько подписчиков с собственными ограничителями частоты. Подписка снимается из callback без вызова последующих удалённых обработчиков. Последняя подписка освобождает источник. Объект предназначен для одного окна или владельца UI-потока.
+### Виртуализированные списки
 
-В Android Showcase можно сменить размер коллекции от 100 до 50 000 строк, увидеть число реализованных строк, открыть HSV-редактор и уведомление. Два подписчика используют один UiAndroidFrameLoop. Пример не требует LavPulse.
+`UiVirtualList<TItem, TRow>` реализует строки фиксированной высоты и переиспользует их представления при изменении видимой области. Передайте отдельные ненулевые экземпляры моделей, фабрику строки и обработчик привязки.
 
-    dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj -c Release
+```csharp
+using Laveyana.Maui.UI.Layout;
 
-[English README](README.md) · [Кадровая модель и виртуализация](docs/frame-scheduler-and-lists.md)
+var list = new UiVirtualList<DocumentRow, Label>(
+    rowHeight: 44,
+    create: () => new Label { VerticalTextAlignment = TextAlignment.Center },
+    bind: (label, item, _) => label.Text = item.Title);
+list.SetItems([new("First document"), new("Second document")]);
+
+// Application model, declared at type scope:
+sealed record DocumentRow(string Title);
+```
+
+Используйте `SetItems` для замены снимка моделей и `Refresh` после изменения свойств существующих моделей. Передайте необязательный обработчик `release`, чтобы снимать подписки прежней модели перед повторным использованием строки. Обработчик привязки также должен допускать повторный вызов для той же модели.
+
+<details>
+<summary>Контракт виртуализации</summary>
+
+Прокрутка и изменение размера, оставляющие те же строки видимыми, не повторяют привязку. Явное обновление и замена моделей выполняют её. Повторные запросы обновления внутри обработчика объединяются, ожидающая замена моделей применяется в следующем проходе. Строки за пределами видимой области освобождаются и помещаются в пул; при уменьшении области размер свободного пула ограничивается. Выгрузка освобождает активные привязки и очищает пул. `RealizedCount` показывает число прикреплённых строк. Для содержимого переменной высоты используйте MAUI `CollectionView`.
+
+</details>
+
+### Уведомления и визуальные обновления
+
+`UiNotificationHost` показывает уведомления внутри принадлежащего приложению `Grid`. Обновляйте прогресс или завершайте активное уведомление без замены контейнера.
+
+```csharp
+using Laveyana.Maui.UI.Notifications;
+
+// Keep this host for the lifetime of the owning Grid.
+var notifications = new UiNotificationHost(root);
+var job = notifications.ShowNotification("Import", "Reading documents", running: true);
+job.Update("Processing documents", progress: 0.45);
+job.Complete("Import", "Completed", retain: true);
+```
+
+Используйте `UiAnimator` для конечных анимаций прозрачности, перемещения и произвольных анимаций либо `UiFrameScheduler` для компонентов, управляемых кадровыми событиями. Каждый подписчик имеет собственное ограничение частоты и использует общий источник планировщика.
+
+<details>
+<summary>Общий кадровый источник Android</summary>
+
+```csharp
+using Laveyana.Maui.UI.Animation;
+using Laveyana.Maui.UI.Android.Display;
+
+// Android: create, subscribe and dispose on the UI thread.
+var scheduler = new UiFrameScheduler(tick =>
+    UiAndroidFrameLoop.Start(tick)
+        ?? throw new InvalidOperationException("No display source."));
+var subscription = scheduler.Subscribe(elapsed =>
+    graphicsView.Invalidate(), framesPerSecond: 60);
+
+// On view/window teardown:
+subscription.Dispose();
+scheduler.Dispose();
+```
+
+В примере предполагаются существующий `GraphicsView` и UI-поток Android. В реальном представлении храните планировщик и подписку до прекращения активности содержимого. `framesPerSecond: 0` принимает все доступные события источника. Количество вызовов не является измерением кадров, представленных GPU.
+
+</details>
+
+### Платформенная интеграция
+
+Windows предоставляет настраиваемый заголовок, нативные области перетаскивания, вкладки, кнопки окна и полноэкранный режим. Android предоставляет [`UiAndroidWindow`](src/Laveyana.Maui.UI.Android/Windowing/UiAndroidWindow.cs) для системных панелей и показа поверх блокировки, а также кадровые события и монитор экрана. Используйте эти API только на соответствующей платформе.
+
+<details>
+<summary>Заголовок окна Windows</summary>
+
+```csharp
+#if WINDOWS
+using Laveyana.Maui.UI.Windows.Windowing;
+using Microsoft.Maui.LifecycleEvents;
+
+// In MauiProgram, before builder.Build():
+builder.ConfigureLifecycleEvents(events => events.AddWindows(windows =>
+    windows.OnPlatformWindowSubclassed((native, _) => UiWindowsChrome.Prepare(native))));
+
+// After the MAUI Window has its native handler:
+var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
+{
+    Title = "Document browser",
+    Height = 44
+});
+#endif
+```
+
+Храните возвращённый экземпляр `UiWindowsChrome` вместе с окном. `Attach` может вернуть null, если недоступна настройка заголовка, обработчик или требуемый presenter. В таком случае используйте обычный заголовок приложения. Применяйте тему через `ApplyTheme`, синхронизируйте навигацию через `SetActiveTab`, учитывайте `ContentInset` в компоновке и освобождайте собственные подписки при закрытии. F11 переключает полноэкранный режим; Escape завершает его.
+
+</details>
+
+## Жизненный цикл и ограничения
+
+- Объекты UI, ресурсы темы, кадровые подписки и платформенные обработчики принадлежат своему UI-потоку. Библиотека не предоставляет универсальную синхронизацию потоков.
+- Освобождайте менеджер темы при завершении его владельца, контейнер уведомлений вместе с его представлением и кадровые планировщики/подписки, когда визуальные обновления больше не нужны. Последняя подписка освобождает источник; обработчик может удалить себя.
+- Ограничение частоты кадров управляет запрашиваемыми обновлениями, а не реальной частотой дисплея или представленными FPS. `UiVisibilityState` представляет доступность отрисовки; приложение передаёт изменения жизненного цикла. На Android `UiAndroidScreenMonitor` связывает события Activity и экрана.
+- Ядро платформонезависимо; адаптеры Windows и Android недоступны на платформах Apple. Компиляционные проверки не заменяют тестирование компоновки, ввода, доступности и нативного окна на устройстве.
+- Некоторые встроенные подписи и описания доступности сейчас на русском языке; не все компоненты поддерживают переопределение локализации. Списки фиксированной высоты требуют подходящего размера строк при увеличенном системном масштабе текста.
+
+<details>
+<summary>Жизненный цикл Android и состояние экрана</summary>
+
+Храните один монитор экрана на Activity: `Start` в OnStart, `SetResumed(true/false)` в OnResume/OnPause, `Stop` в OnStop и `Dispose` в OnDestroy. Подпишитесь на `State.RenderAvailabilityChanged` для реакции на доступность. [`UiScreen`](src/Laveyana.Maui.UI/Display/UiScreen.cs) управляет запретом автоматического выключения экрана; он не разблокирует устройство. Показ поверх блокировки не обходит аутентификацию или ограничения фонового запуска. Приложение отвечает за чувствительное содержимое и восстановление параметров экрана.
+
+</details>
+
+## Репозиторий и точки расширения
+
+
+```text
+src/
+  Laveyana.Maui.UI/
+  Laveyana.Maui.UI.Windows/
+  Laveyana.Maui.UI.Android/
+examples/Laveyana.Maui.UI.Showcase/
+tests/
+  Laveyana.Maui.UI.Tests/
+  Laveyana.Maui.UI.Smoke/
+docs/
+tools/
+.github/workflows/
+```
+
+В `src/` находятся публичные библиотеки; в `examples/` — самостоятельное Android-приложение демонстрации; в `tests/` — платформонезависимые тесты и платформенные потребители для компиляционных проверок. Документация и скрипты проверки расположены в `docs/`, `tools/` и `.github/workflows/`.
+
+| Задача | Точки изменения | Связанные тесты |
+| --- | --- | --- |
+| Тема или палитра | [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs) | [`ThemeAndNumberTests`](tests/Laveyana.Maui.UI.Tests/ThemeAndNumberTests.cs), [`VisibilityAndPaletteTests`](tests/Laveyana.Maui.UI.Tests/VisibilityAndPaletteTests.cs) |
+| Типографика или значения фабрик | [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs), [`UiDesignTokens`](src/Laveyana.Maui.UI/Design/UiDesignTokens.cs) | [`TypographyTests`](tests/Laveyana.Maui.UI.Tests/TypographyTests.cs) |
+| Переиспользование строк или геометрия | [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiVirtualListMath`](src/Laveyana.Maui.UI/Layout/UiVirtualListMath.cs) | [`VirtualListTests`](tests/Laveyana.Maui.UI.Tests/VirtualListTests.cs), [`GeometryTests`](tests/Laveyana.Maui.UI.Tests/GeometryTests.cs) |
+| Доставка событий и ограничение частоты | [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDisplayFrameClock`](src/Laveyana.Maui.UI/Animation/UiDisplayFrameClock.cs) | [`FrameSchedulerTests`](tests/Laveyana.Maui.UI.Tests/FrameSchedulerTests.cs), [`SharedDisplayTests`](tests/Laveyana.Maui.UI.Tests/SharedDisplayTests.cs) |
+| Заголовок или состояние экрана платформы | [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) | [Smoke](tests/Laveyana.Maui.UI.Smoke) |
+
+## Тестирование и участие в разработке
+
+Репозиторий использует .NET SDK, указанный в [global.json](global.json). Запустите платформонезависимые тесты NUnit на Linux или Windows без установки платформенных workloads:
+
+```bash
+dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release
+```
+
+| Проект | Назначение |
+| --- | --- |
+| [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Расчёт тем и контраста, диапазоны, геометрия, типографика, виртуализация и инварианты кадровых подписок. |
+| [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | Компиляция потребителя MAUI с ядром и соответствующим платформенным адаптером; требует соответствующий workload. |
+| [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Пример Android со 100–50 000 строками, уведомлениями, цветовым пикером и двумя независимо ограниченными кадровыми подписками. |
+
+Workflow [Verify](.github/workflows/verify.yml) запускает тесты, проверяет версионирование и правила workflows, собирает потребителей Windows и Android и упаковывает кандидаты. [Extended Regression](.github/workflows/extended-regression.yml) повторяет тесты и добавляет компиляционные проверки Apple по расписанию или при ручном запуске.
+
+<details>
+<summary>Пример Android и компиляционные проверки</summary>
+
+```bash
+# Android workload required
+dotnet build tests/Laveyana.Maui.UI.Smoke/Laveyana.Maui.UI.Smoke.csproj -c Release -p:SmokeTargetFramework=net10.0-android
+dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj -c Release
+```
+
+Для Windows используйте `SmokeTargetFramework=net10.0-windows10.0.19041.0` на Windows с поддержкой MAUI. Для Apple используйте `net10.0-ios` или `net10.0-maccatalyst` на macOS с соответствующими workloads и Xcode. Проверяйте взаимодействие и отрисовку в демонстрационном приложении на устройстве; счётчики обновлений не измеряют отображённые FPS.
+
+</details>
+
+Приветствуются Issues и Pull Requests. В отчёте об ошибке указывайте платформу, версии SDK и пакетов, минимальный пример воспроизведения, ожидаемое и фактическое поведение. Размещайте платформенный код в соответствующем адаптере, добавляйте регрессионные тесты изменённого поведения и документируйте изменения публичного API в обеих языковых версиях. Версии релизов согласуются в `Directory.Build.props` и публикуются через проверяемый workflow релиза; обычный вклад не требует повышения версии.
+
+## Документация и лицензия
+
+- [Кадровый цикл и списки](docs/frame-scheduler-and-lists.md)
+- [Общие графические компоненты](docs/shared-display-controls.md)
+- [Платформенная поддержка](docs/platforms.ru.md)
+- [Интеграция Windows](docs/windowing.ru.md)
+- [Версионирование](docs/versioning.ru.md)
+- [Публикация](docs/publishing.ru.md)
+
+Laveyana.Maui.UI распространяется по [лицензии MIT](LICENSE), copyright © 2026 ivmu5. Основная внешняя зависимость — [Microsoft.Maui.Controls](https://www.nuget.org/packages/Microsoft.Maui.Controls/10.0.120) ([лицензия .NET MAUI](https://github.com/dotnet/maui/blob/main/LICENSE.TXT), MIT). Адаптер Windows использует WinUI / Windows App SDK через платформенный workload; [лицензия исходников Windows App SDK](https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE) — MIT, а на распространяемые компоненты SDK действуют собственные применимые условия. Адаптер Android использует AndroidX Core через workload; привязки [Xamarin.AndroidX.Core](https://www.nuget.org/packages/Xamarin.AndroidX.Core/) имеют лицензию MIT, а исходная библиотека AndroidX — Apache-2.0. При распространении сторонних компонентов сохраняйте применимые уведомления об авторских правах, лицензии и NOTICE. Зависимости только для тестирования не являются прямыми зависимостями публикуемых пакетов библиотеки.
