@@ -241,6 +241,10 @@ var rows = await search.ApplyAsync(
 
 `UiListActionBar` places the application-provided sort button, search settings button, query field, and optional edit button in that order. Bind query results to a virtualized list or a MAUI `CollectionView`.
 
+### Overlay backdrop
+
+Place `UiOverlayBackdrop` below the window’s overlay layers. Call `SetOpen` with the stack’s visibility and drive `Advance` on the existing display clock. `Finish` applies the target immediately when display updates are suspended. The backdrop leaves input handling with the host.
+
 ### Notifications and display updates
 
 To animate notifications on the same display clock as the rest of your interface, pass a frame-demand callback to `UiNotificationHost`. Subscribe while `NeedsDisplayFrames` is true and call `AdvanceDisplayFrame` with monotonic seconds. Use `PauseDisplayFrames` when the window leaves the foreground.
