@@ -9,6 +9,7 @@
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Laveyana.Maui.UI.Tests" />
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.120" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>

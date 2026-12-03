@@ -151,7 +151,7 @@ public sealed class UiNotification
         if (!Removing)
         {
             ++_cardGeneration;
-            Card.AbortAnimation(CardMotion);
+            _owner.AbortMotion(Card, CardMotion);
             ApplyMiniLayout();
             ResetCardTransform();
             Card.InputTransparent = false;
@@ -196,7 +196,7 @@ public sealed class UiNotification
         _expiry?.Stop();
         _miniature = miniature;
         int generation = ++_cardGeneration;
-        Card.AbortAnimation(CardMotion);
+        _owner.AbortMotion(Card, CardMotion);
         FinishDetailMotion();
         Card.InputTransparent = true;
         // Shrink towards the selected edge, swap layout at the compact
@@ -204,7 +204,7 @@ public sealed class UiNotification
         double scale = Card.Scale, opacity = Card.Opacity;
         double target = Math.Clamp(52 / Math.Max(52, Card.Width), .15, 1);
         bool swapped = false;
-        var animation = new Microsoft.Maui.Controls.Animation(t =>
+        _owner.AnimateMotion(Card, CardMotion, 290, Easing.Linear, t =>
         {
             if (generation != _cardGeneration || Removed) return;
             if (t < .5)
@@ -222,9 +222,8 @@ public sealed class UiNotification
             double open = 1 - Math.Pow(1 - (t - .5) * 2, 3);
             Card.Scale = .85 + .15 * open;
             Card.Opacity = .15 + .85 * open;
-        });
-        animation.Commit(Card, CardMotion, 16, 290, Easing.Linear,
-            (_, _) =>
+        },
+            () =>
             {
                 if (generation != _cardGeneration || Removed) return;
                 if (!swapped) ApplyMiniLayout();
@@ -278,7 +277,7 @@ public sealed class UiNotification
         _collapsed = collapsed;
         UpdateCollapseGlyph();
         int generation = ++_detailGeneration;
-        _details.AbortAnimation(DetailMotion);
+        _owner.AbortMotion(_details, DetailMotion);
         double width = _body.Width;
         if (width <= 0 || !double.IsFinite(width))
         {
@@ -298,7 +297,7 @@ public sealed class UiNotification
         }
         double to = collapsed ? 0 : natural;
         _details.HeightRequest = from;
-        var animation = new Microsoft.Maui.Controls.Animation(t =>
+        _owner.AnimateMotion(_details, DetailMotion, 220, Easing.CubicInOut, t =>
         {
             if (generation != _detailGeneration || Removed) return;
             double height = Math.Max(0, from + (to - from) * t);
@@ -306,15 +305,14 @@ public sealed class UiNotification
             _details.HeightRequest = height;
             _detailContent.Opacity = fraction;
             _detailContent.TranslationY = (_bottom ? 1 : -1) * 9 * (1 - fraction);
-        });
-        animation.Commit(_details, DetailMotion, 16, 220, Easing.CubicInOut,
-            (_, _) => { if (generation == _detailGeneration && !Removed) FinishDetailMotion(); });
+        },
+            () => { if (generation == _detailGeneration && !Removed) FinishDetailMotion(); });
     }
 
     private void FinishDetailMotion()
     {
         ++_detailGeneration;
-        _details.AbortAnimation(DetailMotion);
+        _owner.AbortMotion(_details, DetailMotion);
         _details.IsVisible = !_collapsed;
         _details.HeightRequest = -1;
         _details.InputTransparent = _collapsed;
@@ -326,12 +324,12 @@ public sealed class UiNotification
     {
         if (Removed || Removing) return;
         int generation = ++_cardGeneration;
-        Card.AbortAnimation(CardMotion);
+        _owner.AbortMotion(Card, CardMotion);
         Card.Opacity = 0;
         Card.Scale = .96;
         Card.TranslationX = _right ? 42 : -42;
         Card.TranslationY = _bottom ? 16 : -16;
-        var animation = new Microsoft.Maui.Controls.Animation(t =>
+        _owner.AnimateMotion(Card, CardMotion, 260, Easing.CubicOut, t =>
         {
             if (generation != _cardGeneration || Removed) return;
             double rest = 1 - t;
@@ -339,9 +337,8 @@ public sealed class UiNotification
             Card.Scale = .96 + .04 * t;
             Card.TranslationX = (_right ? 42 : -42) * rest;
             Card.TranslationY = (_bottom ? 16 : -16) * rest;
-        });
-        animation.Commit(Card, CardMotion, 16, 260, Easing.CubicOut,
-            (_, _) => { if (generation == _cardGeneration && !Removed) ResetCardTransform(); });
+        },
+            () => { if (generation == _cardGeneration && !Removed) ResetCardTransform(); });
     }
 
     internal void AnimateExit(Action finished)
@@ -351,20 +348,19 @@ public sealed class UiNotification
         Removing = true;
         Card.InputTransparent = true;
         int generation = ++_cardGeneration;
-        Card.AbortAnimation(CardMotion);
+        _owner.AbortMotion(Card, CardMotion);
         FinishDetailMotion();
         double opacity = Card.Opacity, scale = Card.Scale, x = Card.TranslationX, y = Card.TranslationY;
         double exitX = (_right ? 1 : -1) * (Math.Max(52, Card.Width) + 24);
-        var animation = new Microsoft.Maui.Controls.Animation(t =>
+        _owner.AnimateMotion(Card, CardMotion, 180, Easing.CubicIn, t =>
         {
             if (generation != _cardGeneration || Removed) return;
             Card.Opacity = opacity * (1 - t);
             Card.Scale = scale + (.96 - scale) * t;
             Card.TranslationX = x + (exitX - x) * t;
             Card.TranslationY = y + ((_bottom ? 16 : -16) - y) * t;
-        });
-        animation.Commit(Card, CardMotion, 16, 180, Easing.CubicIn,
-            (_, _) => { if (generation == _cardGeneration && !Removed) finished(); });
+        },
+            () => { if (generation == _cardGeneration && !Removed) finished(); });
     }
 
     internal void CancelMotions()
@@ -372,8 +368,8 @@ public sealed class UiNotification
         ++_cardGeneration;
         ++_detailGeneration;
         _expiry?.Stop();
-        Card.AbortAnimation(CardMotion);
-        _details.AbortAnimation(DetailMotion);
+        _owner.AbortMotion(Card, CardMotion);
+        _owner.AbortMotion(_details, DetailMotion);
         if (_expiry is not null)
         {
             _expiry.Tick -= OnExpiry;

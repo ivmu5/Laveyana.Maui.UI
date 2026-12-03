@@ -226,6 +226,8 @@ Scroll and size changes that leave the same rows visible do not rebind them. Exp
 
 ### Notifications and display updates
 
+To animate notifications on the same display clock as the rest of your interface, pass a frame-demand callback to `UiNotificationHost`. Subscribe while `NeedsDisplayFrames` is true and call `AdvanceDisplayFrame` with monotonic seconds. Use `PauseDisplayFrames` when the window leaves the foreground.
+
 `UiNotificationHost` displays notifications inside an application-owned `Grid`. Update progress or complete a running notification without replacing the host.
 
 ```csharp
