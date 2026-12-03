@@ -4,7 +4,7 @@ using System.Diagnostics;
 namespace Laveyana.Maui.UI.Notifications;
 
 /// <summary>A reusable overlay for progress, actions, and dismissible messages.</summary>
-public sealed class UiNotificationHost : IDisposable
+public sealed partial class UiNotificationHost : IDisposable
 {
     private readonly Grid _host;
     private readonly Func<double> _topInset;
@@ -29,12 +29,15 @@ public sealed class UiNotificationHost : IDisposable
     {
         _suspended = false;
         if (_notifications.Any(item => item.NeedsProgressAnimation)) EnsureNotificationProgressTimer();
+        SyncFrameDemand();
     }
 
     private void OnUnloaded(object? sender, EventArgs args)
     {
         _suspended = true;
         _notificationProgressTimer?.Stop();
+        FinishDisplayMotion();
+        SyncFrameDemand();
     }
 
     private readonly VerticalStackLayout _notificationCards = new() { Spacing = 8 };
@@ -58,6 +61,11 @@ public sealed class UiNotificationHost : IDisposable
     internal void EnsureNotificationProgressTimer()
     {
         if (_disposed || _suspended) return;
+        if (_onFrameDemandChanged is not null)
+        {
+            SyncFrameDemand();
+            return;
+        }
         if (_notificationProgressTimer is null)
         {
             _notificationProgressTimer = Dispatcher.CreateTimer();
@@ -87,7 +95,8 @@ public sealed class UiNotificationHost : IDisposable
         {
             ZIndex = 90, IsVisible = false, WidthRequest = 350,
             VerticalScrollBarVisibility = ScrollBarVisibility.Default,
-            Content = _notificationCards
+            Content = _notificationCards,
+            SafeAreaEdges = Microsoft.Maui.SafeAreaEdges.All
         };
         _host.Add(_notificationOverlay);
         ApplyNotificationPosition();
@@ -170,6 +179,7 @@ public sealed class UiNotificationHost : IDisposable
         foreach (var old in _notifications.Where(n => !n.IsRunning && n.Retained).Skip(3).ToArray())
             RemoveCard(old);
         item.ScheduleExpiry();
+        SyncFrameDemand();
     }
 
     internal void RemoveNotification(UiNotification item)
@@ -187,6 +197,7 @@ public sealed class UiNotificationHost : IDisposable
         _notificationCards.Children.Remove(item.Card);
         if (_notificationOverlay is not null) _notificationOverlay.IsVisible = _notifications.Count > 0;
         RefreshNotificationLayout();
+        SyncFrameDemand();
     }
 
     /// <summary>Extra top inset, such as a title bar, may change while the window remains open.</summary>
@@ -197,6 +208,8 @@ public sealed class UiNotificationHost : IDisposable
     {
         foreach (var item in _notifications.ToArray()) RemoveCard(item);
         _notificationProgressTimer?.Stop();
+        _motions.Clear();
+        SyncFrameDemand();
     }
     /// <summary>Removes the overlay and detaches its lifetime callbacks.</summary>
     public void Dispose()
