@@ -42,7 +42,7 @@ Add platform packages only to the matching targets. All three are released toget
 ```xml
 <!-- Example: use the same published version for all packages. -->
 <PropertyGroup>
-  <LaveyanaUiVersion>0.26.12.1</LaveyanaUiVersion>
+  <LaveyanaUiVersion>0.26.12.2</LaveyanaUiVersion>
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
