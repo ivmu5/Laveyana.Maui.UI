@@ -1,5 +1,6 @@
 using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Layouts;
+using Microsoft.Maui.Graphics;
 using System.Diagnostics;
 
 namespace Laveyana.Maui.UI.Notifications;
@@ -260,10 +261,12 @@ public sealed partial class UiNotificationHost : IDisposable
             RefreshNotificationLayout();
         }
         double inset = Math.Clamp(_compactRightInset, 0, Math.Max(0, _host.Width - 64));
+        double expandedInset = NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight && _host.Width >= 440 ? inset + 72 : 12;
+        double expandedWidth = Math.Min(350, Math.Max(1, _host.Width - 12 - expandedInset));
         double destination = removing ? (towardsRight ? _host.Width + bounds.Width / 2 + 12 : -bounds.Width / 2 - 12) :
             towardsRight ? _host.Width - inset - 26 :
             NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight
-                ? _host.Width - Math.Min(350, _host.Width - 24) / 2 - (inset + 72) : Math.Min(350, _host.Width - 24) / 2 + 12;
+                ? _host.Width - expandedWidth / 2 - expandedInset : expandedWidth / 2 + 12;
         return destination - (bounds.X + bounds.Width / 2);
     }
 
