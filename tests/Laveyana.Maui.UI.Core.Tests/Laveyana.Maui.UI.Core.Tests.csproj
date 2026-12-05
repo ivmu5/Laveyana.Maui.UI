@@ -12,5 +12,6 @@
     <PackageReference Include="NUnit3TestAdapter" Version="5.0.0" />
     <Compile Include="../../src/Laveyana.Maui.UI/Core/**/*.cs" LinkBase="Core" />
     <Compile Include="../../src/Laveyana.Maui.UI/Resources/**/*.cs" LinkBase="Resources" />
+    <Compile Include="../../src/Laveyana.Maui.UI/Scheduling/**/*.cs" LinkBase="Scheduling" />
   </ItemGroup>
 </Project>

@@ -242,6 +242,28 @@ int workers = lease.Granted.Cpu;
 
 Requests are admitted atomically in priority order with aging and FIFO ties. A blocked request preserves the resources it needs. Disjoint requests can run, and critical work can use reserved CPU within its group limits. `UpdateProfile` changes admission immediately while issued leases keep their permits. A bounded queue reports saturation to the caller. Use `GetUsage()` to inspect active resource counts and pending requests.
 
+### Jobs
+
+Register `AddLaveyanaJobs()` after the resource coordinator. Resolve `UiJobScheduler` from the application scope and use a `UiJobGroup` for each owner of background work.
+
+```csharp
+using Laveyana.Maui.UI.Scheduling;
+
+var scheduler = application.Services.GetRequiredService<UiJobScheduler>();
+await using var group = scheduler.CreateGroup(analysis);
+var job = group.Submit(new UiJobOptions(new(analysis, 1, 2, 3)), async context =>
+{
+    await context.CheckpointAsync();
+    context.ReportProgress(.5);
+    return context.Granted.Cpu;
+});
+var result = await job.WaitAsync();
+```
+
+Submit CPU, I/O, or serial work with its resource request. Admission is bounded and reports saturation to the caller. Dependencies must be existing jobs of the same scheduler and complete before the dependent acquires permits. Use `context.WaitForJobAsync` for nested jobs and `AwaitWithoutResourcesAsync` while waiting without using any held resource. These operations reacquire permits when work resumes. Pause takes effect at a checkpoint and releases permits until resume.
+
+A single-flight key joins compatible work in the same group. Cancel a wait independently with its token, or call `CancelAsync()` to cancel the shared job. Retry requires an explicit policy for a safe repeat. Group disposal waits for work to stop cooperatively.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
