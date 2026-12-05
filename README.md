@@ -42,7 +42,7 @@ Add platform packages only to the matching targets. All three are released toget
 ```xml
 <!-- Example: use the same published version for all packages. -->
 <PropertyGroup>
-  <LaveyanaUiVersion>0.26.12.2</LaveyanaUiVersion>
+  <LaveyanaUiVersion>0.26.12.3</LaveyanaUiVersion>
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
@@ -246,6 +246,8 @@ var rows = await search.ApplyAsync(
 Place `UiOverlayBackdrop` below the window’s overlay layers. Call `SetOpen` with the stack’s visibility and drive `Advance` on the existing display clock. `Finish` applies the target immediately when display updates are suspended. The backdrop leaves input handling with the host.
 
 ### Notifications and display updates
+
+The optional `UiNotificationStyle.SplitNotificationFlow` keeps expanded notifications in the chosen corner, dismisses transient messages to the left and moves background operations (including their completed result) to a separate right-hand rail. `SetCompactRailInset` aligns that rail with a reserved workspace zone. `UiWorkspaceLayout.Measure` computes symmetric contextual and auxiliary rails without changing the central content width. The default notification behavior is unchanged.
 
 To animate notifications on the same display clock as the rest of your interface, pass a frame-demand callback to `UiNotificationHost`. Subscribe while `NeedsDisplayFrames` is true and call `AdvanceDisplayFrame` with monotonic seconds. Use `PauseDisplayFrames` when the window leaves the foreground.
 
