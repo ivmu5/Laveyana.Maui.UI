@@ -30,6 +30,10 @@ public enum UiNotificationText
 /// <summary>Supplies theme factories and localized text for one notification host.</summary>
 public sealed class UiNotificationStyle
 {
+    /// <summary>Uses a separate right-hand operation rail and leftward transient dismissal.</summary>
+    public bool SplitNotificationFlow { get; init; }
+    /// <summary>Accessible label for removing completed operations from the compact rail.</summary>
+    public string ClearCompleted { get; init; } = "Clear completed operations";
     /// <summary>Creates a new label for the requested role.</summary>
     public Func<UiNotificationText, Label> Label { get; init; } = role => role switch
     {
