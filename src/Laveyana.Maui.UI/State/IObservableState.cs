@@ -65,7 +65,11 @@ public sealed class UiStateSnapshot
 /// <param name="Name">The property name used by property change notifications.</param>
 /// <param name="Previous">The previous committed value.</param>
 /// <param name="Current">The new committed value.</param>
-public sealed record UiPropertyChange(string Name, object? Previous, object? Current);
+public sealed record UiPropertyChange(string Name, object? Previous, object? Current)
+{
+    /// <summary>Gets the typed key of the changed property when reported by a generated model.</summary>
+    public object? Key { get; internal init; }
+}
 
 /// <summary>Contains one committed batch or an instruction to refresh from the current snapshot.</summary>
 public sealed class UiStateChangeSet

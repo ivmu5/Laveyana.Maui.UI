@@ -268,7 +268,31 @@ var result = await job.WaitAsync();
 
 `IObservableState` даёт стандартные уведомления о свойствах, пакетные изменения и снимки зафиксированных ревизий. Изменяйте состояние в контексте владельца. Для фонового чтения используйте зафиксированный снимок. Вычисляемые свойства обновляются в порядке зависимостей. Если значение осталось прежним, ревизия сохраняется.
 
-Держите дескриптор `Subscribe`, пока нужен наблюдатель. Приостановка относится к доставке этому наблюдателю, стандартные уведомления о свойствах продолжают работать. Если буфер переполнен, при возобновлении наблюдатель получает актуальный снимок. Следующий этап добавит генератор объявлений наблюдаемых свойств.
+Держите дескриптор `Subscribe`, пока нужен наблюдатель. Приостановка относится к доставке этому наблюдателю, стандартные уведомления о свойствах продолжают работать. Если буфер переполнен, при возобновлении наблюдатель получает актуальный снимок.
+
+Генератор поставляется в NuGet-пакете `Laveyana.Maui.UI` и компилирует модели на C# 14 из .NET 10 SDK.
+
+```csharp
+using Laveyana.Maui.UI.State;
+
+[ObservableObject]
+public sealed partial class MixerState
+{
+    [Observable] public partial string Name { get; set; } = "Deck";
+    [Observable] public partial int Level { get; set; }
+
+    [Computed(nameof(FormatCaption), nameof(Name), nameof(Level))]
+    public partial string Caption { get; }
+
+    private string FormatCaption() => $"{Name} ({Level})";
+}
+```
+
+Группируйте изменения через `((IObservableState)model).BeginUpdate()`. Значения из снимка доступны по типизированным ключам, например `MixerState.ObservableKeys.Level`. Для привязки MAUI подходит `label.SetBinding(Label.TextProperty, static (MixerState state) => state.Caption)`. Меняйте свойства в контексте модели, обычно через диспетчер окна.
+
+Модель может наследоваться от существующего класса. Указывайте `[ObservableObject]` на каждом partial-классе, который объявляет генерируемые свойства. Иерархия использует одно ядро состояния и одну ревизию на пакет. Для унаследованного свойства берите ключ и метаданные из класса, где оно объявлено. Если корневой класс уже реализует `INotifyPropertyChanged`, добавьте `IObservablePropertyChangedPublisher`, чтобы генерируемые изменения доставлялись через его событие.
+
+Наблюдаемые свойства поддерживают инициализаторы и ограничения доступа к setter. Методу вычисления нужен тот же тип результата с учётом nullable-аннотаций. Используйте вычисления без побочных эффектов и подготовьте зависимости до первого вызова наблюдаемого setter, вычисляемого getter или API состояния. Для обязательных исходных значений подходят инициализаторы свойств. Генератор проверяет ключи сущностей и описывает маркеры `[ObservableCollection]`, `[Entity]`, `[EntityKey]` и `[Transient]` в метаданных. Поведение коллекций и хранилище сущностей появятся на следующих этапах.
 
 ### Оформление и настройки
 
@@ -453,11 +477,14 @@ var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
 ```text
 src/
   Laveyana.Maui.UI/
+  Laveyana.Maui.UI.Generators/
   Laveyana.Maui.UI.Windows/
   Laveyana.Maui.UI.Android/
 examples/Laveyana.Maui.UI.Showcase/
 tests/
   Laveyana.Maui.UI.Core.Tests/
+  Laveyana.Maui.UI.Generators.Tests/
+  Laveyana.Maui.UI.ObservablePackage.Smoke/
   Laveyana.Maui.UI.Tests/
   Laveyana.Maui.UI.Smoke/
 docs/
@@ -482,11 +509,14 @@ tools/
 ```bash
 dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release
 dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release
+dotnet test tests/Laveyana.Maui.UI.Generators.Tests/Laveyana.Maui.UI.Generators.Tests.csproj -c Release
 ```
 
 | Проект | Назначение |
 | --- | --- |
 | [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Типизированные ключи, изоляция и завершение областей, диспетчеризация и управляемое время. Компилирует исходники Core без зависимости от MAUI. |
+| [Laveyana.Maui.UI.Generators.Tests](tests/Laveyana.Maui.UI.Generators.Tests) | Компиляция и диагностика Roslyn, наследование между сборками и переиспользование результатов генерации. |
+| [Laveyana.Maui.UI.ObservablePackage.Smoke](tests/Laveyana.Maui.UI.ObservablePackage.Smoke) | Отдельный потребитель NuGet. Команда `bash tools/verify_observable_package.sh` на Linux x64 с инструментами .NET 10 NativeAOT запускает обычную, trimmed и нативную сборки. |
 | [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Расчёт тем и контраста, диапазоны, геометрия, типографика, виртуализация и инварианты кадровых подписок. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | Компиляция потребителя MAUI с ядром и соответствующим платформенным адаптером; требует соответствующий workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Пример Android со 100–50 000 строками, уведомлениями, цветовым пикером и двумя независимо ограниченными кадровыми подписками. |

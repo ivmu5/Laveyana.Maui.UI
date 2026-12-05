@@ -49,10 +49,17 @@ jobs:
         run: dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release --no-build --no-restore --logger "trx;LogFileName=tests.trx" --results-directory artifacts/trx
       - name: Core tests without MAUI
         run: dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release --logger "trx;LogFileName=core.trx" --results-directory artifacts/trx
+      - name: Observable generator diagnostics and incremental compilation
+        run: dotnet test tests/Laveyana.Maui.UI.Generators.Tests/Laveyana.Maui.UI.Generators.Tests.csproj -c Release --logger "trx;LogFileName=generators.trx" --results-directory artifacts/trx
+      - name: Run packaged observable model with trimming and NativeAOT
+        if: runner.os == 'Linux'
+        run: bash tools/verify_observable_package.sh
       - name: Verify TRX contains passed tests
         run: python tools/check_trx.py artifacts/trx/tests.trx
       - name: Verify Core TRX contains passed tests
         run: python tools/check_trx.py artifacts/trx/core.trx
+      - name: Verify generator TRX contains passed tests
+        run: python tools/check_trx.py artifacts/trx/generators.trx
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4

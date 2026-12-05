@@ -20,6 +20,7 @@ internal sealed class ObservableProperty<T>(ObservableStateCore owner, UiKey<T> 
 {
     internal T Value { get; set; } = value;
     internal bool IsComputed => compute is not null;
+    internal object? DeclaredKey => key.DeclaringType is null ? null : key;
     internal override object Key => key;
     internal override object? BoxedValue => Value;
 
@@ -42,5 +43,5 @@ internal abstract class OriginalValue
 internal sealed class OriginalValue<T>(ObservableProperty<T> property, T original) : OriginalValue
 {
     internal override bool HasChanged => !EqualityComparer<T>.Default.Equals(original, property.Value);
-    internal override UiPropertyChange Describe() => new(property.Name, original, property.Value);
+    internal override UiPropertyChange Describe() => new UiPropertyChange(property.Name, original, property.Value) { Key = property.DeclaredKey };
 }
