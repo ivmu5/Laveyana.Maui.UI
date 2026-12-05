@@ -224,6 +224,24 @@ var result = UiResult<int>.Success(maximum);
 
 Register an `IUiDiagnosticSink` in the host to receive `UiDiagnosticEvent` values from `UiDiagnostics.TryWrite`. Events use the host's `TimeProvider`. By default diagnostics skip event creation. Use stable subsystem and event names and keep personal data out of payloads.
 
+### Resource coordinator
+
+Share one application-scoped coordinator among cooperating workers. Each lease accounts for its CPU, read and write counts until disposal.
+
+```csharp
+using Laveyana.Maui.UI.Resources;
+
+var analysis = new UiKey<UiResourceGroup>("analysis");
+builder.Services.AddLaveyanaResources(new UiResourceProfile(new(6, 2, 1), reservedCpu: 1,
+    groups: [new(analysis, new(3, 1, 1))]));
+
+var resources = application.Services.GetRequiredService<UiResourceCoordinator>();
+using var lease = await resources.AcquireAsync(new(analysis, 1, 2, 3, Reads: 1), application.Stopping);
+int workers = lease.Granted.Cpu;
+```
+
+Requests are admitted atomically in priority order with aging and FIFO ties. A blocked request preserves the resources it needs. Disjoint requests can run, and critical work can use reserved CPU within its group limits. `UpdateProfile` changes admission immediately while issued leases keep their permits. A bounded queue reports saturation to the caller. Use `GetUsage()` to inspect active resource counts and pending requests.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
