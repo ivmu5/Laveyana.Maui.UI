@@ -209,6 +209,21 @@ await ui.InvokeAsync(() => statusLabel.Text = "Ready", windowScope.Stopping);
 
 `AddLaveyanaUiCore()` registers `TimeProvider.System` by default. Services can inject `TimeProvider` for timestamps or pass it to `Task.Delay`. Register a custom provider before calling `AddLaveyanaUiCore()` to supply a test clock or application-specific time source.
 
+#### Results, configuration, and diagnostics
+
+Use `UiResult<T>` for modeled success, failure, and cancellation. `UiError.Code` is stable for programmatic decisions, and `UiError.Message` describes the failure to the caller.
+
+```csharp
+var maximum = UiConfiguration.Validate(proposedMaximum, value => value > 0
+    ? []
+    : [new UiError("maximum.invalid", "The maximum must be positive.")]);
+var result = UiResult<int>.Success(maximum);
+```
+
+`UiConfigurationException.Errors` contains every error from the validation pass. Validate options before applying them to active services.
+
+Register an `IUiDiagnosticSink` in the host to receive `UiDiagnosticEvent` values from `UiDiagnostics.TryWrite`. Events use the host's `TimeProvider`. By default diagnostics skip event creation. Use stable subsystem and event names and keep personal data out of payloads.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
