@@ -45,7 +45,7 @@ public sealed class UiNotification
     private readonly Grid _shell = new();
     private readonly UiProgressDrawable _barDrawing, _ringDrawing;
     private double _targetProgress, _displayProgress, _progressFrom, _progressStarted;
-    private bool _hasProgress, _miniature, _hovering;
+    private bool _hasProgress, _miniature, _hovering, _waiting;
     private UiNotificationOutcome _outcome;
     internal bool WasOperation { get; }
     private IDispatcherTimer? _expiry;
@@ -183,12 +183,9 @@ public sealed class UiNotification
 
     private void RefreshMiniLabel()
     {
-        _edgeButton.Text = IsRunning && _hasProgress ? $"{_targetProgress:P0}" :
-            IsRunning ? "…" : _owner.SplitFlow && WasOperation ? _outcome switch
-            {
-                UiNotificationOutcome.Failed => "×", UiNotificationOutcome.Cancelled => "–",
-                UiNotificationOutcome.Warning => "!", _ => "✓"
-            } : Retained ? "↗" : "i";
+        _edgeButton.Text = IsRunning && _waiting ? "Ⅱ" :
+            IsRunning && _hasProgress ? $"{_targetProgress:P0}" :
+            IsRunning ? "…" : _owner.SplitFlow && WasOperation ? UiNotificationFlowPolicy.ResultGlyph(_outcome) : Retained ? "↗" : "i";
         string description = _title.Text + " — " + _message.Text +
             (_hasProgress ? $" · {_targetProgress:P0}" : "") + ". " + _owner.Style.Expand;
         SemanticProperties.SetDescription(_edgeButton, description);
@@ -212,7 +209,7 @@ public sealed class UiNotification
 
     private void OnExpiry(object? sender, EventArgs args)
     {
-        if (Removed || Removing) return;
+        if (Removed || Removing || _hovering) return;
         if (IsRunning || Retained) SetMiniature(true);
         else _owner.RemoveNotification(this);
     }
@@ -220,7 +217,7 @@ public sealed class UiNotification
     private void SetMiniature(bool miniature)
     {
         if (Removed || Removing || miniature == _miniature ||
-            _owner.SplitFlow && miniature && !WasOperation && !Retained) return;
+            miniature && !UiNotificationFlowPolicy.CanMinimize(_owner.SplitFlow, WasOperation, Retained)) return;
         _hovering = false;
         _expiry?.Stop();
         _miniature = miniature;
@@ -388,7 +385,7 @@ public sealed class UiNotification
         FinishDetailMotion();
         double opacity = Card.Opacity, scale = Card.Scale, x = Card.TranslationX, y = Card.TranslationY;
         double exitX = _owner.BeginFlight(this, IsMiniature, removing: true) ??
-            (_owner.SplitFlow ? (IsMiniature ? 1 : -1) : _right ? 1 : -1) * (Math.Max(52, Card.Width) + 24);
+            UiNotificationFlowPolicy.ExitDirection(_owner.SplitFlow, IsMiniature, _right) * (Math.Max(52, Card.Width) + 24);
         _owner.AnimateMotion(Card, CardMotion, 180, Easing.CubicIn, t =>
         {
             if (generation != _cardGeneration || Removed) return;
@@ -421,10 +418,15 @@ public sealed class UiNotification
     }
 
     /// <summary>Updates an active notification from the UI thread.</summary>
-    public void Update(string message, double? progress = null, IReadOnlyList<UiNotificationAction>? actions = null)
+    public void Update(string message, double? progress = null, IReadOnlyList<UiNotificationAction>? actions = null) =>
+        Update(message, progress, actions, waiting: false);
+
+    /// <summary>Updates progress and indicates whether the operation is waiting for input.</summary>
+    public void Update(string message, double? progress, IReadOnlyList<UiNotificationAction>? actions, bool waiting)
     {
         if (Removed || !IsRunning) return;
         _message.Text = message;
+        _waiting = waiting;
         if (progress.HasValue && double.IsFinite(progress.Value))
         {
             _hasProgress = true;
@@ -453,7 +455,8 @@ public sealed class UiNotification
     {
         if (Removed || !IsRunning) return;
         IsRunning = false;
-        Retained = retain || _owner.SplitFlow && WasOperation;
+        _waiting = false;
+        Retained = UiNotificationFlowPolicy.RetainResult(_owner.SplitFlow, WasOperation, retain);
         _outcome = outcome;
         _hovering = false;
         _title.Text = title;
