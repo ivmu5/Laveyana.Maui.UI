@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>0.26.12.2</LaveyanaVersion>
+    <LaveyanaVersion>0.26.12.3</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation</PackageTags>
-    <PackageReleaseNotes>Typed search and stable sorting for virtualized lists, a shared overlay backdrop, and notification animations driven by the host window display clock.</PackageReleaseNotes>
+    <PackageReleaseNotes>Symmetric five-zone workspace geometry and optional split notification flow with retained operation results and a separate compact operation rail.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
