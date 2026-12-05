@@ -155,6 +155,21 @@ The resource manager recalculates colors from settings and the requested platfor
 
 ## Public API
 
+### Core
+
+`UiKey<T>` identifies a value by its type and case-sensitive name. `UiLifetime` provides a cancellation token for work owned by one feature or service. Disposing the lifetime signals cancellation and waits for its registered callbacks. The owner joins its asynchronous work separately.
+
+```csharp
+using Laveyana.Maui.UI.Core;
+
+var trackCount = new UiKey<int>("track-count");
+var counts = new Dictionary<UiKey<int>, int> { [trackCount] = 12 };
+
+await using var lifetime = new UiLifetime();
+using var registration = lifetime.Stopping.Register(() => Console.WriteLine("Stopping"));
+await lifetime.DisposeAsync();
+```
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
@@ -342,6 +357,7 @@ src/
   Laveyana.Maui.UI.Android/
 examples/Laveyana.Maui.UI.Showcase/
 tests/
+  Laveyana.Maui.UI.Core.Tests/
   Laveyana.Maui.UI.Tests/
   Laveyana.Maui.UI.Smoke/
 docs/
@@ -364,11 +380,13 @@ The `src/` projects contain the public libraries; `examples/` contains an indepe
 The repository uses the .NET SDK specified in [global.json](global.json). Run the portable NUnit suite on Linux or Windows without installing platform workloads:
 
 ```bash
+dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release
 dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release
 ```
 
 | Project | Scope |
 | --- | --- |
+| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Typed keys and lifetime shutdown. Compiles the Core sources without MAUI dependencies. |
 | [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Theme and contrast calculation, ranges, geometry, typography, virtualization and frame subscription invariants. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | MAUI consumer compilation against the core and the relevant platform adapter; requires the corresponding workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Android example with 100–50,000 rows, notifications, a color picker and two independently limited frame subscriptions. |
@@ -392,6 +410,7 @@ Issues and pull requests are welcome. Include the platform, SDK and package vers
 
 ## Documentation and license
 
+- [V1 baseline (Russian)](docs/v1-baseline.ru.md)
 - [Frame scheduler and lists](docs/frame-scheduler-and-lists.md)
 - [Shared display controls](docs/shared-display-controls.md)
 - [Platform support (Russian)](docs/platforms.ru.md)

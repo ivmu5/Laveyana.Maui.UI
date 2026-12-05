@@ -47,8 +47,12 @@ jobs:
         run: dotnet build tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release --no-restore
       - name: NUnit and TRX
         run: dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release --no-build --no-restore --logger "trx;LogFileName=tests.trx" --results-directory artifacts/trx
+      - name: Core tests without MAUI
+        run: dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release --logger "trx;LogFileName=core.trx" --results-directory artifacts/trx
       - name: Verify TRX contains passed tests
         run: python tools/check_trx.py artifacts/trx/tests.trx
+      - name: Verify Core TRX contains passed tests
+        run: python tools/check_trx.py artifacts/trx/core.trx
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
