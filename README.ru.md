@@ -170,6 +170,30 @@ using var registration = lifetime.Stopping.Register(() => Console.WriteLine("О�
 await lifetime.DisposeAsync();
 ```
 
+#### DI-области
+
+Подключите DI-области явно в `MauiProgram`.
+
+```csharp
+using Laveyana.Maui.UI.Core;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddLaveyanaUiCore().AddScoped<PageState>();
+```
+
+Владелец приложения получает фабрику из контейнера хоста и держит область приложения до завершения работы. Окно можно открыть напрямую в приложении или внутри сессии.
+
+```csharp
+var factory = hostServices.GetRequiredService<UiScopeFactory>();
+await using var application = factory.CreateApplication();
+var session = application.CreateChild(UiScopeKind.Session);
+var window = session.CreateChild(UiScopeKind.Window);
+var page = window.CreateChild(UiScopeKind.Page);
+var state = page.Services.GetRequiredService<PageState>();
+```
+
+Общие для сессии сервисы получайте через `session.Services`, сервисы страницы — через `page.Services`. У каждой области свой экземпляр DI-области .NET, а singleton-сервисы общие в пределах контейнера хоста. Задачам области передавайте `scope.Stopping`. При закрытии страницы, окна или сессии вызывайте `DisposeAsync()`. Родитель ждёт завершения дочерних областей перед освобождением своих сервисов. При выходе сначала закройте область приложения, затем контейнер хоста.
+
 ### Оформление и настройки
 
 Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
@@ -386,7 +410,7 @@ dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Releas
 
 | Проект | Назначение |
 | --- | --- |
-| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Типизированные ключи и завершение жизненного цикла. Компилирует исходники Core без зависимости от MAUI. |
+| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Типизированные ключи, завершение жизненного цикла и изоляция DI-областей. Компилирует исходники Core без зависимости от MAUI. |
 | [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Расчёт тем и контраста, диапазоны, геометрия, типографика, виртуализация и инварианты кадровых подписок. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | Компиляция потребителя MAUI с ядром и соответствующим платформенным адаптером; требует соответствующий workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Пример Android со 100–50 000 строками, уведомлениями, цветовым пикером и двумя независимо ограниченными кадровыми подписками. |
