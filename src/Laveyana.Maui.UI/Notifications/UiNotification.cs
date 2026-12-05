@@ -11,6 +11,19 @@ namespace Laveyana.Maui.UI.Notifications;
 /// <param name="Invoke">Action invoked from the UI thread.</param>
 public sealed record UiNotificationAction(string Text, Action Invoke);
 
+/// <summary>Terminal result of a background operation.</summary>
+public enum UiNotificationOutcome
+{
+    /// <summary>Operation succeeded.</summary>
+    Succeeded,
+    /// <summary>Operation failed.</summary>
+    Failed,
+    /// <summary>Operation was cancelled.</summary>
+    Cancelled,
+    /// <summary>Operation finished with warnings.</summary>
+    Warning
+}
+
 /// <summary>UI-thread-owned card. Collapsing only hides details, not the operation.</summary>
 public sealed class UiNotification
 {
@@ -32,7 +45,9 @@ public sealed class UiNotification
     private readonly Grid _shell = new();
     private readonly UiProgressDrawable _barDrawing, _ringDrawing;
     private double _targetProgress, _displayProgress, _progressFrom, _progressStarted;
-    private bool _hasProgress, _miniature;
+    private bool _hasProgress, _miniature, _hovering, _waiting;
+    private UiNotificationOutcome _outcome;
+    internal bool WasOperation { get; }
     private IDispatcherTimer? _expiry;
     internal bool IsMiniature => _mini.IsVisible;
     internal bool NeedsProgressAnimation => !Removed && !Removing && IsRunning && _hasProgress;
@@ -63,7 +78,8 @@ public sealed class UiNotification
         _minimize = style.Button("−");
         _dismiss = style.Button(style.Dismiss);
         _collapse = style.Button("⌃");
-        IsRunning = running;
+        IsRunning = WasOperation = running;
+        _minimize.IsVisible = !owner.SplitFlow || running;
         _title.Text = title;
         _title.LineBreakMode = LineBreakMode.WordWrap;
         _title.VerticalOptions = LayoutOptions.Center;
@@ -122,6 +138,13 @@ public sealed class UiNotification
         _shell.Add(_mini);
         style.Card(Card, _shell);
         Card.StrokeShape = new RoundRectangle { CornerRadius = 12 };
+        if (owner.SplitFlow)
+        {
+            var pointer = new PointerGestureRecognizer();
+            pointer.PointerEntered += (_, _) => { _hovering = true; _expiry?.Stop(); };
+            pointer.PointerExited += (_, _) => { _hovering = false; ScheduleExpiry(); };
+            Card.GestureRecognizers.Add(pointer);
+        }
         RefreshMiniLabel();
         SetCorner(owner.NotificationPosition);
     }
@@ -145,7 +168,7 @@ public sealed class UiNotification
         Card.AnchorY = _bottom ? 1 : 0;
         _details.AnchorY = _bottom ? 1 : 0;
         Card.HorizontalOptions = _right ? LayoutOptions.End : LayoutOptions.Start;
-        _minimize.Text = _right ? "›" : "‹";
+        _minimize.Text = _owner.SplitFlow || _right ? "›" : "‹";
         UpdateCollapseGlyph();
         FinishDetailMotion();
         if (!Removing)
@@ -160,8 +183,9 @@ public sealed class UiNotification
 
     private void RefreshMiniLabel()
     {
-        _edgeButton.Text = IsRunning && _hasProgress ? $"{_targetProgress:P0}" :
-            IsRunning ? "…" : Retained ? "↗" : "i";
+        _edgeButton.Text = IsRunning && _waiting ? "Ⅱ" :
+            IsRunning && _hasProgress ? $"{_targetProgress:P0}" :
+            IsRunning ? "…" : _owner.SplitFlow && WasOperation ? UiNotificationFlowPolicy.ResultGlyph(_outcome) : Retained ? "↗" : "i";
         string description = _title.Text + " — " + _message.Text +
             (_hasProgress ? $" · {_targetProgress:P0}" : "") + ". " + _owner.Style.Expand;
         SemanticProperties.SetDescription(_edgeButton, description);
@@ -171,7 +195,7 @@ public sealed class UiNotification
     internal void ScheduleExpiry()
     {
         _expiry?.Stop();
-        if (Removed || Removing || _miniature && (IsRunning || Retained)) return;
+        if (Removed || Removing || _hovering || _miniature && (IsRunning || Retained)) return;
         if (_expiry is null)
         {
             _expiry = _owner.Dispatcher.CreateTimer();
@@ -185,14 +209,16 @@ public sealed class UiNotification
 
     private void OnExpiry(object? sender, EventArgs args)
     {
-        if (Removed || Removing) return;
+        if (Removed || Removing || _hovering) return;
         if (IsRunning || Retained) SetMiniature(true);
         else _owner.RemoveNotification(this);
     }
 
     private void SetMiniature(bool miniature)
     {
-        if (Removed || Removing || miniature == _miniature) return;
+        if (Removed || Removing || miniature == _miniature ||
+            miniature && !UiNotificationFlowPolicy.CanMinimize(_owner.SplitFlow, WasOperation, Retained)) return;
+        _hovering = false;
         _expiry?.Stop();
         _miniature = miniature;
         int generation = ++_cardGeneration;
@@ -202,6 +228,9 @@ public sealed class UiNotification
         // Shrink towards the selected edge, swap layout at the compact
         // endpoint, and ease the new representation into place.
         double scale = Card.Scale, opacity = Card.Opacity;
+        double startX = Card.TranslationX;
+        double travel = _owner.BeginFlight(this, miniature, removing: false) ??
+            (_owner.SplitFlow ? Math.Max(52, Card.Width) * (miniature ? 1 : -1) : 0);
         double target = Math.Clamp(52 / Math.Max(52, Card.Width), .15, 1);
         bool swapped = false;
         _owner.AnimateMotion(Card, CardMotion, 290, Easing.Linear, t =>
@@ -212,6 +241,7 @@ public sealed class UiNotification
                 double f = Math.Pow(t * 2, 3);
                 Card.Scale = scale + (target - scale) * f;
                 Card.Opacity = opacity + (.15 - opacity) * f;
+                if (_owner.SplitFlow) Card.TranslationX = startX + (travel - startX) * f;
                 return;
             }
             if (!swapped)
@@ -220,6 +250,7 @@ public sealed class UiNotification
                 ApplyMiniLayout();
             }
             double open = 1 - Math.Pow(1 - (t - .5) * 2, 3);
+            if (_owner.SplitFlow) Card.TranslationX = -Math.Sign(travel) * 20 * (1 - open);
             Card.Scale = .85 + .15 * open;
             Card.Opacity = .15 + .85 * open;
         },
@@ -241,11 +272,13 @@ public sealed class UiNotification
         Card.Padding = _miniature ? new Thickness(3) : new Thickness(12);
         Card.WidthRequest = _miniature ? 52 : -1;
         Card.HeightRequest = _miniature ? 52 : -1;
-        Card.HorizontalOptions = _miniature ? (_right ? LayoutOptions.End : LayoutOptions.Start) : LayoutOptions.Fill;
+        Card.HorizontalOptions = _miniature ? (_owner.SplitFlow || _right ? LayoutOptions.End : LayoutOptions.Start) : LayoutOptions.Fill;
+        Card.AnchorX = (_miniature && _owner.SplitFlow) || _right ? 1 : 0;
+        Card.AnchorY = _bottom ? 1 : 0;
         Card.StrokeShape = new RoundRectangle { CornerRadius = _miniature ? 15 : 12 };
         RefreshMiniLabel();
         if (_hasProgress) TickProgress(Now);
-        _owner.RefreshNotificationLayout();
+        _owner.PlaceCard(this);
     }
 
     internal void TickProgress(double now)
@@ -351,7 +384,8 @@ public sealed class UiNotification
         _owner.AbortMotion(Card, CardMotion);
         FinishDetailMotion();
         double opacity = Card.Opacity, scale = Card.Scale, x = Card.TranslationX, y = Card.TranslationY;
-        double exitX = (_right ? 1 : -1) * (Math.Max(52, Card.Width) + 24);
+        double exitX = _owner.BeginFlight(this, IsMiniature, removing: true) ??
+            UiNotificationFlowPolicy.ExitDirection(_owner.SplitFlow, IsMiniature, _right) * (Math.Max(52, Card.Width) + 24);
         _owner.AnimateMotion(Card, CardMotion, 180, Easing.CubicIn, t =>
         {
             if (generation != _cardGeneration || Removed) return;
@@ -384,10 +418,15 @@ public sealed class UiNotification
     }
 
     /// <summary>Updates an active notification from the UI thread.</summary>
-    public void Update(string message, double? progress = null, IReadOnlyList<UiNotificationAction>? actions = null)
+    public void Update(string message, double? progress = null, IReadOnlyList<UiNotificationAction>? actions = null) =>
+        Update(message, progress, actions, waiting: false);
+
+    /// <summary>Updates progress and indicates whether the operation is waiting for input.</summary>
+    public void Update(string message, double? progress, IReadOnlyList<UiNotificationAction>? actions, bool waiting)
     {
         if (Removed || !IsRunning) return;
         _message.Text = message;
+        _waiting = waiting;
         if (progress.HasValue && double.IsFinite(progress.Value))
         {
             _hasProgress = true;
@@ -407,11 +446,19 @@ public sealed class UiNotification
     }
 
     /// <summary>Finishes the operation and schedules its retention or expiry.</summary>
-    public void Complete(string title, string message, IReadOnlyList<UiNotificationAction>? actions = null, bool retain = false)
+    public void Complete(string title, string message, IReadOnlyList<UiNotificationAction>? actions = null, bool retain = false) =>
+        Complete(title, message, actions, retain, UiNotificationOutcome.Succeeded);
+
+    /// <summary>Finishes an operation with an explicit terminal outcome.</summary>
+    public void Complete(string title, string message, IReadOnlyList<UiNotificationAction>? actions, bool retain,
+        UiNotificationOutcome outcome)
     {
         if (Removed || !IsRunning) return;
         IsRunning = false;
-        Retained = retain;
+        _waiting = false;
+        Retained = UiNotificationFlowPolicy.RetainResult(_owner.SplitFlow, WasOperation, retain);
+        _outcome = outcome;
+        _hovering = false;
         _title.Text = title;
         _message.Text = message;
         _hasProgress = false;
@@ -421,12 +468,20 @@ public sealed class UiNotification
         _dismiss.IsVisible = true;
         SetActions(actions ?? []);
         RefreshMiniLabel();
-        if (retain)
+        if (Retained)
         {
             _collapsed = false;
             FinishDetailMotion();
             UpdateCollapseGlyph();
             if (_miniature) SetMiniature(false);
+            else if (_owner.SplitFlow && _mini.IsVisible)
+            {
+                ++_cardGeneration;
+                _owner.AbortMotion(Card, CardMotion);
+                ApplyMiniLayout();
+                ResetCardTransform();
+                Card.InputTransparent = false;
+            }
         }
         _owner.NotificationCompleted(this);
     }
