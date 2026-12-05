@@ -6,7 +6,7 @@ namespace Laveyana.Maui.UI.Core;
 /// <summary>Registers the optional Core services in a .NET DI container.</summary>
 public static class UiCoreRegistration
 {
-    /// <summary>Registers the application scope factory once per container.</summary>
+    /// <summary>Registers the scope factory and default system time provider once per container.</summary>
     /// <param name="services">The application's service collection.</param>
     /// <returns>The same collection for further registration.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> is null.</exception>
@@ -14,6 +14,7 @@ public static class UiCoreRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddSingleton<UiScopeFactory>();
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         return services;
     }
 }

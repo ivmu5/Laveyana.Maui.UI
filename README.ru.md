@@ -187,12 +187,27 @@ builder.Services.AddLaveyanaUiCore().AddScoped<PageState>();
 var factory = hostServices.GetRequiredService<UiScopeFactory>();
 await using var application = factory.CreateApplication();
 var session = application.CreateChild(UiScopeKind.Session);
-var window = session.CreateChild(UiScopeKind.Window);
-var page = window.CreateChild(UiScopeKind.Page);
+var windowScope = session.CreateChild(UiScopeKind.Window);
+var page = windowScope.CreateChild(UiScopeKind.Page);
 var state = page.Services.GetRequiredService<PageState>();
 ```
 
 Общие для сессии сервисы получайте через `session.Services`, сервисы страницы — через `page.Services`. У каждой области свой экземпляр DI-области .NET, а singleton-сервисы общие в пределах контейнера хоста. Задачам области передавайте `scope.Stopping`. При закрытии страницы, окна или сессии вызывайте `DisposeAsync()`. Родитель ждёт завершения дочерних областей перед освобождением своих сервисов. При выходе сначала закройте область приложения, затем контейнер хоста.
+
+#### Диспетчеризация и время
+
+Для обновлений из другого потока используйте диспетчер того окна MAUI, которому принадлежит интерфейс. Токен области окна позволяет отменить ожидающий вызов при закрытии окна.
+
+```csharp
+using Laveyana.Maui.UI.Dispatching;
+
+var ui = new MauiUiDispatcher(mauiWindow.Dispatcher);
+await ui.InvokeAsync(() => statusLabel.Text = "Готово", windowScope.Stopping);
+```
+
+`InvokeAsync` ждёт завершения синхронного обработчика. Отказ диспетчера и исключения обработчика получает вызывающий код. Начатый обработчик может завершиться после запроса на закрытие области.
+
+`AddLaveyanaUiCore()` регистрирует `TimeProvider.System` по умолчанию. Сервисы могут получать `TimeProvider` через DI и использовать его для меток времени или передавать в `Task.Delay`. Тестовые часы или источник времени приложения зарегистрируйте до `AddLaveyanaUiCore()`.
 
 ### Оформление и настройки
 
@@ -410,7 +425,7 @@ dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Releas
 
 | Проект | Назначение |
 | --- | --- |
-| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Типизированные ключи, завершение жизненного цикла и изоляция DI-областей. Компилирует исходники Core без зависимости от MAUI. |
+| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Типизированные ключи, изоляция и завершение областей, диспетчеризация и управляемое время. Компилирует исходники Core без зависимости от MAUI. |
 | [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Расчёт тем и контраста, диапазоны, геометрия, типографика, виртуализация и инварианты кадровых подписок. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | Компиляция потребителя MAUI с ядром и соответствующим платформенным адаптером; требует соответствующий workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Пример Android со 100–50 000 строками, уведомлениями, цветовым пикером и двумя независимо ограниченными кадровыми подписками. |

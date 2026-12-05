@@ -187,12 +187,27 @@ The application owner resolves the factory from the host's provider and keeps it
 var factory = hostServices.GetRequiredService<UiScopeFactory>();
 await using var application = factory.CreateApplication();
 var session = application.CreateChild(UiScopeKind.Session);
-var window = session.CreateChild(UiScopeKind.Window);
-var page = window.CreateChild(UiScopeKind.Page);
+var windowScope = session.CreateChild(UiScopeKind.Window);
+var page = windowScope.CreateChild(UiScopeKind.Page);
 var state = page.Services.GetRequiredService<PageState>();
 ```
 
 Resolve shared session services from `session.Services` and page services from `page.Services`. Each scope uses a separate .NET DI scope, and host singletons are shared through the host container. Pass `scope.Stopping` to work owned by the scope. Dispose a page, window, or session with `DisposeAsync()` when that owner closes. A parent's shutdown waits for its descendants before disposing its DI scope. Dispose the application scope before disposing the host container.
+
+#### Dispatch and time
+
+Use the owning MAUI window's dispatcher for work sent from outside that window's UI context. Passing the window scope's token lets shutdown cancel a callback that is still queued.
+
+```csharp
+using Laveyana.Maui.UI.Dispatching;
+
+var ui = new MauiUiDispatcher(mauiWindow.Dispatcher);
+await ui.InvokeAsync(() => statusLabel.Text = "Ready", windowScope.Stopping);
+```
+
+`InvokeAsync` awaits a synchronous callback. Dispatcher rejection and callback exceptions reach the caller. A callback that has started can finish even if its scope closes.
+
+`AddLaveyanaUiCore()` registers `TimeProvider.System` by default. Services can inject `TimeProvider` for timestamps or pass it to `Task.Delay`. Register a custom provider before calling `AddLaveyanaUiCore()` to supply a test clock or application-specific time source.
 
 ### Appearance and settings
 
@@ -410,7 +425,7 @@ dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Releas
 
 | Project | Scope |
 | --- | --- |
-| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Typed keys, lifetime shutdown and DI scope isolation. Compiles the Core sources without MAUI dependencies. |
+| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Typed keys, scope isolation and shutdown, dispatch and controlled time. Compiles the Core sources without MAUI dependencies. |
 | [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Theme and contrast calculation, ranges, geometry, typography, virtualization and frame subscription invariants. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | MAUI consumer compilation against the core and the relevant platform adapter; requires the corresponding workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Android example with 100–50,000 rows, notifications, a color picker and two independently limited frame subscriptions. |
