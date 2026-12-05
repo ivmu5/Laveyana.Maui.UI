@@ -42,7 +42,7 @@ dotnet add package Laveyana.Maui.UI
 ```xml
 <!-- Example: use the same published version for all packages. -->
 <PropertyGroup>
-  <LaveyanaUiVersion>0.26.12.2</LaveyanaUiVersion>
+  <LaveyanaUiVersion>0.26.12.3</LaveyanaUiVersion>
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
@@ -246,6 +246,8 @@ var rows = await search.ApplyAsync(
 Размещайте `UiOverlayBackdrop` под всеми слоями оверлеев. Передайте видимость стека в `SetOpen` и вызывайте `Advance` в существующем кадровом цикле. Когда кадры приостановлены, `Finish` сразу применяет нужную прозрачность. Ввод обрабатывает приложение.
 
 ### Уведомления и визуальные обновления
+
+Опциональный режим `UiNotificationStyle.SplitNotificationFlow` показывает развёрнутые уведомления в выбранном углу, удаляет обычные сообщения влево и переносит фоновые операции (включая завершённые результаты) в отдельную правую панель. `SetCompactRailInset` выравнивает её с выделенной зоной рабочей области. `UiWorkspaceLayout.Measure` рассчитывает симметричные боковые области, сохраняя ширину центра. Поведение уведомлений по умолчанию не меняется.
 
 Чтобы обновлять уведомления в общем кадровом цикле, передайте `UiNotificationHost` обработчик изменения потребности в кадрах. Пока `NeedsDisplayFrames` равно true, вызывайте `AdvanceDisplayFrame` с монотонным временем в секундах. При уходе окна в фон вызовите `PauseDisplayFrames`.
 
