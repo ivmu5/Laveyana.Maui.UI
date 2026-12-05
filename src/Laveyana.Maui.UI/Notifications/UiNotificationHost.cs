@@ -1,4 +1,5 @@
 using Microsoft.Maui.Dispatching;
+using Microsoft.Maui.Layouts;
 using System.Diagnostics;
 
 namespace Laveyana.Maui.UI.Notifications;
@@ -45,6 +46,7 @@ public sealed partial class UiNotificationHost : IDisposable
     private ScrollView? _notificationOverlay;
     private readonly VerticalStackLayout _compactCards = new() { Spacing = 8 };
     private ScrollView? _compactOverlay;
+    private AbsoluteLayout? _flightLayer;
     private Button? _clearCompleted;
     private double _compactRightInset = 12;
     internal bool SplitFlow => Style.SplitNotificationFlow;
@@ -124,6 +126,8 @@ public sealed partial class UiNotificationHost : IDisposable
                     RemoveNotification(item);
             };
             _host.Add(_compactOverlay);
+            _flightLayer = new AbsoluteLayout { ZIndex = 91, IsVisible = false, InputTransparent = true, CascadeInputTransparent = true };
+            _host.Add(_flightLayer);
         }
         _host.Add(_notificationOverlay);
         ApplyNotificationPosition();
@@ -141,7 +145,9 @@ public sealed partial class UiNotificationHost : IDisposable
         foreach (var item in _notifications.Where(n => n.Removing).ToArray()) RemoveCard(item);
         _notificationCards.Children.Clear();
         _compactCards.Children.Clear();
-        IEnumerable<UiNotification> ordered = NotificationsAtBottom ? _notifications.AsEnumerable().Reverse() : _notifications;
+        // Insertion is at the top for top-aligned stacks and at the bottom
+        // for bottom-aligned stacks; reverse once to keep the newest nearest the edge.
+        IEnumerable<UiNotification> ordered = _notifications.AsEnumerable().Reverse();
         foreach (var item in ordered)
         {
             item.SetCorner(position);
@@ -169,10 +175,11 @@ public sealed partial class UiNotificationHost : IDisposable
     private void UpdateNotificationBounds()
     {
         if (_notificationOverlay is not { } host || _host.Width <= 0 || _host.Height <= 0) return;
+        double compactInset = Math.Clamp(_compactRightInset, 0, Math.Max(0, _host.Width - 64));
         double height = Math.Max(1, _host.Height - _topInset() - 16);
         bool hasCompact = SplitFlow && _notifications.Any(n => n.IsMiniature);
         bool right = NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight;
-        double rightInset = hasCompact && right && _host.Width >= 440 ? _compactRightInset + 72 : 12;
+        double rightInset = hasCompact && right && _host.Width >= 440 ? compactInset + 72 : 12;
         host.Margin = new Thickness(12, _topInset() + 8, rightInset, 8);
         host.WidthRequest = Math.Min(!SplitFlow && _notifications.Count > 0 && _notifications.All(n => n.IsMiniature) ? 64 : 350,
             Math.Max(1, _host.Width - 12 - rightInset));
@@ -180,7 +187,7 @@ public sealed partial class UiNotificationHost : IDisposable
         if (_compactOverlay is { } compact)
         {
             compact.MaximumHeightRequest = height;
-            compact.Margin = new Thickness(0, _topInset() + 8, _compactRightInset, 8);
+            compact.Margin = new Thickness(0, _topInset() + 8, compactInset, 8);
         }
     }
 
@@ -217,16 +224,54 @@ public sealed partial class UiNotificationHost : IDisposable
         {
             _notificationCards.Children.Remove(item.Card);
             _compactCards.Children.Remove(item.Card);
-            if (NotificationsAtBottom) target.Children.Add(item.Card);
+            _flightLayer?.Children.Remove(item.Card);
+            if (NotificationsAtBottom)
+            {
+                int clearIndex = _clearCompleted is { } clear ? target.Children.IndexOf(clear) : -1;
+                if (clearIndex >= 0) target.Children.Insert(clearIndex, item.Card);
+                else target.Children.Add(item.Card);
+            }
             else target.Children.Insert(0, item.Card);
         }
         RefreshNotificationLayout();
+    }
+
+    // Fly outside the clipping scroll views. The card is still the same
+    // instance and never participates in measurement of the player content.
+    internal double? BeginFlight(UiNotification item, bool towardsRight, bool removing)
+    {
+        if (_flightLayer is not { } layer || _host.Width <= 0 || item.Card.Width <= 0 || item.Card.Height <= 0) return null;
+        var card = item.Card;
+        Rect bounds;
+        if (ReferenceEquals(card.Parent, layer)) bounds = AbsoluteLayout.GetLayoutBounds(card);
+        else
+        {
+            var stack = item.IsMiniature ? _compactCards : _notificationCards;
+            var scroll = item.IsMiniature ? _compactOverlay : _notificationOverlay;
+            if (scroll is null || !ReferenceEquals(card.Parent, stack)) return null;
+            bounds = new Rect(scroll.X + stack.X + card.X - scroll.ScrollX,
+                scroll.Y + stack.Y + card.Y - scroll.ScrollY, card.Width, card.Height);
+            if (!double.IsFinite(bounds.X) || !double.IsFinite(bounds.Y)) return null;
+            stack.Children.Remove(card);
+            AbsoluteLayout.SetLayoutFlags(card, AbsoluteLayoutFlags.None);
+            AbsoluteLayout.SetLayoutBounds(card, bounds);
+            layer.Children.Add(card);
+            card.AnchorX = card.AnchorY = .5;
+            RefreshNotificationLayout();
+        }
+        double inset = Math.Clamp(_compactRightInset, 0, Math.Max(0, _host.Width - 64));
+        double destination = removing ? (towardsRight ? _host.Width + bounds.Width / 2 + 12 : -bounds.Width / 2 - 12) :
+            towardsRight ? _host.Width - inset - 26 :
+            NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight
+                ? _host.Width - Math.Min(350, _host.Width - 24) / 2 - (inset + 72) : Math.Min(350, _host.Width - 24) / 2 + 12;
+        return destination - (bounds.X + bounds.Width / 2);
     }
 
     internal void RefreshNotificationLayout()
     {
         if (SplitFlow)
         {
+            if (_flightLayer is { } layer) layer.IsVisible = layer.Children.Count > 0;
             if (_clearCompleted is { } clear)
             {
                 bool needed = _notifications.Any(n => n.IsMiniature && !n.IsRunning && !n.Removing);
@@ -286,6 +331,7 @@ public sealed partial class UiNotificationHost : IDisposable
         _notifications.Remove(item);
         _notificationCards.Children.Remove(item.Card);
         _compactCards.Children.Remove(item.Card);
+        _flightLayer?.Children.Remove(item.Card);
         RefreshNotificationLayout();
         SyncFrameDemand();
     }
@@ -314,5 +360,7 @@ public sealed partial class UiNotificationHost : IDisposable
         _notificationOverlay = null;
         if (_compactOverlay is { } compact) _host.Children.Remove(compact);
         _compactOverlay = null;
+        if (_flightLayer is { } layer) _host.Children.Remove(layer);
+        _flightLayer = null;
     }
 }
