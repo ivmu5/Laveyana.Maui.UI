@@ -232,7 +232,8 @@ public sealed class UiNotification
         // endpoint, and ease the new representation into place.
         double scale = Card.Scale, opacity = Card.Opacity;
         double startX = Card.TranslationX;
-        double travel = _owner.SplitFlow ? Math.Max(52, Card.Width) * (miniature ? 1 : -1) : 0;
+        double travel = _owner.BeginFlight(this, miniature, removing: false) ??
+            (_owner.SplitFlow ? Math.Max(52, Card.Width) * (miniature ? 1 : -1) : 0);
         double target = Math.Clamp(52 / Math.Max(52, Card.Width), .15, 1);
         bool swapped = false;
         _owner.AnimateMotion(Card, CardMotion, 290, Easing.Linear, t =>
@@ -275,7 +276,8 @@ public sealed class UiNotification
         Card.WidthRequest = _miniature ? 52 : -1;
         Card.HeightRequest = _miniature ? 52 : -1;
         Card.HorizontalOptions = _miniature ? (_owner.SplitFlow || _right ? LayoutOptions.End : LayoutOptions.Start) : LayoutOptions.Fill;
-        Card.AnchorX = _miniature && _owner.SplitFlow || _right ? 1 : 0;
+        Card.AnchorX = (_miniature && _owner.SplitFlow) || _right ? 1 : 0;
+        Card.AnchorY = _bottom ? 1 : 0;
         Card.StrokeShape = new RoundRectangle { CornerRadius = _miniature ? 15 : 12 };
         RefreshMiniLabel();
         if (_hasProgress) TickProgress(Now);
@@ -385,7 +387,8 @@ public sealed class UiNotification
         _owner.AbortMotion(Card, CardMotion);
         FinishDetailMotion();
         double opacity = Card.Opacity, scale = Card.Scale, x = Card.TranslationX, y = Card.TranslationY;
-        double exitX = (_owner.SplitFlow ? (IsMiniature ? 1 : -1) : _right ? 1 : -1) * (Math.Max(52, Card.Width) + 24);
+        double exitX = _owner.BeginFlight(this, IsMiniature, removing: true) ??
+            (_owner.SplitFlow ? (IsMiniature ? 1 : -1) : _right ? 1 : -1) * (Math.Max(52, Card.Width) + 24);
         _owner.AnimateMotion(Card, CardMotion, 180, Easing.CubicIn, t =>
         {
             if (generation != _cardGeneration || Removed) return;
