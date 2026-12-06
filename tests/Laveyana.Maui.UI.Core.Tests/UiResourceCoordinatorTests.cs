@@ -241,5 +241,39 @@ public sealed class UiResourceCoordinatorTests
         Assert.That(second.GetUsage().InUse.Cpu, Is.EqualTo(1));
     }
 
+    [Test]
+    public async Task AgedOrdinaryRequestNeverOvertakesCriticalWork()
+    {
+        var clock = new FakeTimeProvider();
+        using var coordinator = new UiResourceCoordinator(new(new(1, 1, 1)), clock: clock);
+        using var holder = await coordinator.AcquireAsync(Cpu(1));
+        var ordinary = coordinator.AcquireAsync(Cpu(1) with { Priority = UiResourcePriority.Idle }).AsTask();
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var critical = coordinator.AcquireAsync(Cpu(1) with { Priority = UiResourcePriority.Critical }).AsTask();
+        holder.Dispose();
+        using var first = await critical.WaitAsync(Timeout);
+        Assert.That(ordinary.IsCompleted, Is.False);
+        first.Dispose();
+        using var next = await ordinary.WaitAsync(Timeout);
+    }
+
+    [Test]
+    public async Task StrictRequestsRejectImpossibleProfilesButExplicitWaitersResume()
+    {
+        using var coordinator = new UiResourceCoordinator(new(new(2, 1, 1), reservedCpu: 1));
+        Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await coordinator.AcquireAsync(Cpu(2) with { WaitForProfileChanges = false }));
+        using var holder = await coordinator.AcquireAsync(Cpu(1));
+        var strict = coordinator.AcquireAsync(Cpu(1) with { WaitForProfileChanges = false }).AsTask();
+        var flexible = coordinator.AcquireAsync(Cpu(2)).AsTask();
+        coordinator.UpdateProfile(new(new(0, 1, 1)));
+        Assert.ThrowsAsync<InvalidOperationException>(async () => await strict.WaitAsync(Timeout));
+        Assert.That(flexible.IsCompleted, Is.False);
+        holder.Dispose();
+        coordinator.UpdateProfile(new(new(2, 1, 1)));
+        using var next = await flexible.WaitAsync(Timeout);
+        Assert.That(next.Granted.Cpu, Is.EqualTo(2));
+    }
+
     private static UiResourceRequest Cpu(int permits) => new(Analysis, permits, permits, permits);
 }

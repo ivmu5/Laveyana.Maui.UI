@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.Resources;
 
 namespace Laveyana.Maui.UI.Scheduling;
 
@@ -43,7 +44,13 @@ public abstract class UiJobHandle
     private UiJobSnapshot _snapshot = new(UiJobStatus.Queued, 0, null);
     private TaskCompletionSource? _resume;
 
-    internal UiJobHandle(object owner, UiJobHandle[] dependencies) => (Owner, Dependencies) = (owner, dependencies);
+    internal UiJobHandle(object owner, UiJobHandle[] dependencies, UiResourcePriority priority) =>
+        (Owner, Dependencies, PriorityControl) = (owner, dependencies, new(priority));
+
+    internal UiResourcePriorityControl PriorityControl { get; }
+
+    /// <summary>Gets the requested priority. Active grants adopt changes at a checkpoint.</summary>
+    public UiResourcePriority Priority => PriorityControl.Priority;
 
     internal object Owner { get; }
     internal UiJobHandle[] Dependencies { get; set; }
@@ -162,7 +169,8 @@ public sealed class UiJobHandle<TResult> : UiJobHandle
 {
     private readonly TaskCompletionSource<UiResult<TResult>> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal UiJobHandle(object owner, UiJobHandle[] dependencies) : base(owner, dependencies) { }
+    internal UiJobHandle(object owner, UiJobHandle[] dependencies, UiResourcePriority priority = UiResourcePriority.Normal)
+        : base(owner, dependencies, priority) { }
 
     internal override Task Finished => _completion.Task;
 

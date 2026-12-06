@@ -14,6 +14,7 @@ public sealed class UiJobContext
     private bool _serialHeld;
     private bool _active;
     private int _suspended;
+    private int _parallelActive;
 
     internal UiJobContext(UiJobScheduler scheduler, UiJobHandle job, UiJobOptions options) =>
         (_scheduler, _job, _options) = (scheduler, job, options);
@@ -35,12 +36,13 @@ public sealed class UiJobContext
         _job.SetProgress(progress);
     }
 
-    /// <summary>Checks cancellation and honours pause requests, releasing permits while paused.</summary>
+    /// <summary>Checks cancellation, pause and resource redistribution at a safe cooperative boundary.</summary>
     public async ValueTask CheckpointAsync()
     {
         EnsureActive();
         Stopping.ThrowIfCancellationRequested();
-        if (_job.PauseTask is null) return;
+        EnsureNoParallelWork();
+        if (_job.PauseTask is null && _lease?.NeedsRebalance(_job.Priority) != true) return;
         await AwaitWithoutResourcesAsync(static _ => ValueTask.FromResult(0)).ConfigureAwait(false);
     }
 
@@ -51,6 +53,7 @@ public sealed class UiJobContext
     {
         ArgumentNullException.ThrowIfNull(operation);
         EnsureActive();
+        EnsureNoParallelWork();
         Stopping.ThrowIfCancellationRequested();
         if (Interlocked.CompareExchange(ref _suspended, 1, 0) != 0)
             throw new InvalidOperationException("The job is already waiting without its permits.");
@@ -76,6 +79,7 @@ public sealed class UiJobContext
     {
         ArgumentNullException.ThrowIfNull(job);
         EnsureActive();
+        EnsureNoParallelWork();
         if (!_scheduler.BeginWait(_job, job)) return await job.WaitForCompletionAsync(Stopping).ConfigureAwait(false);
 
         try
@@ -87,6 +91,63 @@ public sealed class UiJobContext
         {
             _scheduler.EndWait(_job, job);
         }
+    }
+
+    /// <summary>Processes bounded waves of CPU work using the current grant as the concurrency limit.</summary>
+    /// <remarks>Each item is an independent work unit. All workers join before resources may be
+    /// redistributed. Do not start detached work or use this context's waiting, checkpoint or nested
+    /// parallel APIs inside an item callback. Exceptions and cancellation join started workers.</remarks>
+    public async ValueTask ForEachAsync<T>(IEnumerable<T> items, Func<T, CancellationToken, ValueTask> operation)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(operation);
+        EnsureActive();
+        EnsureNoParallelWork();
+        if (_options.Execution != UiJobExecution.Cpu || _lease is null || Volatile.Read(ref _suspended) != 0)
+            throw new InvalidOperationException("Managed parallel work requires an active CPU phase.");
+
+        using var iterator = items.GetEnumerator();
+        var wave = new List<T>();
+        bool exhausted = false;
+        while (!exhausted)
+        {
+            await CheckpointAsync().ConfigureAwait(false);
+            int degree = Granted.Cpu;
+            if (degree <= 0) throw new InvalidOperationException("No CPU permit is held.");
+            wave.Clear();
+            for (int i = 0; i < degree; i++)
+            {
+                Stopping.ThrowIfCancellationRequested();
+                if (!iterator.MoveNext())
+                {
+                    exhausted = true;
+                    break;
+                }
+                wave.Add(iterator.Current);
+            }
+            if (wave.Count == 0) break;
+
+            if (Interlocked.CompareExchange(ref _parallelActive, 1, 0) != 0)
+                throw new InvalidOperationException("Another parallel phase is active.");
+            try
+            {
+                if (wave.Count == 1) await operation(wave[0], Stopping).ConfigureAwait(false);
+                else await Parallel.ForEachAsync(wave, new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = degree,
+                    CancellationToken = Stopping,
+                    TaskScheduler = TaskScheduler.Default,
+                }, operation).ConfigureAwait(false);
+            }
+            finally { Volatile.Write(ref _parallelActive, 0); }
+        }
+        Stopping.ThrowIfCancellationRequested();
+    }
+
+    private void EnsureNoParallelWork()
+    {
+        if (Volatile.Read(ref _parallelActive) != 0)
+            throw new InvalidOperationException("Join parallel workers before changing the current resource grant.");
     }
 
     internal async ValueTask AcquireAsync()
@@ -102,7 +163,7 @@ public sealed class UiJobContext
                 _serialHeld = true;
             }
 
-            try { _lease = await _scheduler.AcquireResourcesAsync(_options.Request, Stopping).ConfigureAwait(false); }
+            try { _lease = await _scheduler.AcquireResourcesAsync(_options.Request, Stopping, _job.PriorityControl).ConfigureAwait(false); }
             catch
             {
                 Release();

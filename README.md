@@ -268,6 +268,8 @@ A single-flight key joins compatible work in the same group. Cancel a wait indep
 
 For shutdown and cancellation rules see [Scheduler reliability (S02)](docs/v1-scheduler-reliability.md). Jobs request shutdown without joining it; external owners await disposal.
 
+[Resource optimization (S04)](docs/v1-resource-optimization.md) documents cooperative redistribution, managed CPU parallelism and dynamic priorities.
+
 ### Observable state runtime
 
 `IObservableState` exposes property change notifications, batched updates and snapshots of committed revisions. Apply mutations on the owning context and read committed snapshots from background work. Computed properties evaluate in dependency order and an unchanged value leaves the revision intact.
