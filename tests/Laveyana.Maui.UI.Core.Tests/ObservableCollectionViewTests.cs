@@ -502,6 +502,58 @@ public sealed class ObservableCollectionViewTests
         Assert.That(copied.Skip(1).Take(view.Count), Is.EqualTo(view));
     }
 
+    [Test]
+    public void MixedMembershipAndPropertyEditsRebuildThePositionIndexWithoutLosingOccurrences()
+    {
+        var random = new Random(607);
+        var items = Enumerable.Range(0, 620).Select(i => new ObservableTrack
+            { TrackId = i, Rank = i % 23, Visible = i % 7 != 0 }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = static item => item.Visible,
+            Sort = Comparer<ObservableTrack>.Create(static (a, b) => a.Rank.CompareTo(b.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank)
+                .On(ObservableTrack.ObservableKeys.Visible),
+        });
+        var old = view.CaptureEntries();
+        var oldIds = old.Select(entry => entry.Id).ToArray();
+        var replay = old.ToList();
+        view.BatchChanged += (_, batch) =>
+        {
+            if (batch.IsReset) { replay = view.CaptureEntries().ToList(); return; }
+            foreach (var change in batch.Changes)
+            {
+                if (change.OldEntries.Count != 0)
+                {
+                    Assert.That(replay.Skip(change.OldIndex).Take(change.OldEntries.Count)
+                        .Select(entry => entry.Id), Is.EqualTo(change.OldEntries.Select(entry => entry.Id)));
+                    replay.RemoveRange(change.OldIndex, change.OldEntries.Count);
+                }
+                if (change.NewEntries.Count != 0)
+                    replay.InsertRange(change.NewIndex, change.NewEntries);
+            }
+            Assert.That(replay.SequenceEqual(view.CaptureEntries()), Is.True);
+        };
+        for (int i = 0; i < 300; i++)
+        {
+            var selected = items[random.Next(items.Length)];
+            switch (i % 6)
+            {
+                case 0: source.Insert(random.Next(source.Count + 1), selected); break;
+                case 1: selected.Rank = random.Next(60); break;
+                case 2: source.RemoveAt(random.Next(source.Count)); break;
+                case 3: selected.Visible = !selected.Visible; break;
+                case 4: source[random.Next(source.Count)] = selected; break;
+                case 5: source.Move(random.Next(source.Count), random.Next(source.Count)); break;
+            }
+            Assert.That(view.CaptureEntries().SequenceEqual(source.CaptureEntries()
+                .Where(entry => entry.Item.Visible).OrderBy(entry => entry.Item.Rank)), Is.True, $"edit {i}");
+            Assert.That(replay.SequenceEqual(view.CaptureEntries()), Is.True);
+        }
+        Assert.That(old.Select(entry => entry.Id), Is.EqualTo(oldIds));
+    }
+
     [Test, Category("Stress")]
     public void LocalMovesInHundredThousandEntriesDoNotAllocateAFullProjectionPerEdit()
     {
