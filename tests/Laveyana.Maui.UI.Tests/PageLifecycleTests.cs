@@ -341,15 +341,21 @@ public sealed class PageLifecycleTests
     public async Task RejectedPresentationReleasesAllOwnedUnattachedViews(bool mainAlreadyAttached)
     {
         var borrowed = new PageView();
-        var externalParent = new Grid { Children = { borrowed } };
+        var externalParent = new Grid();
         var main = mainAlreadyAttached ? borrowed : new PageView();
         var firstSection = new PageView();
         var lastSection = new PageView();
         var valid = new UiPageDefinition(_ => new(new PageView()));
-        var invalid = new UiPageDefinition(_ => new(main, new UiWorkspacePageOptions()
-            .Section(new UiWorkspaceSlot<View>("first"), firstSection)
-            .Section(new UiWorkspaceSlot<View>("borrowed"), borrowed)
-            .Section(new UiWorkspaceSlot<View>("last"), lastSection)));
+        var invalid = new UiPageDefinition(_ =>
+        {
+            var options = new UiWorkspacePageOptions()
+                .Section(new UiWorkspaceSlot<View>("first"), firstSection)
+                .Section(new UiWorkspaceSlot<View>("borrowed"), borrowed)
+                .Section(new UiWorkspaceSlot<View>("last"), lastSection);
+            // Change the parent after section registration but before the presenter receives it.
+            externalParent.Children.Add(borrowed);
+            return new(main, options);
+        });
         await using var host = new Host(address => address.Get(Page) == 1 ? valid : invalid);
         await Open(host, 1);
         var before = host.Navigation.Snapshot;
@@ -358,6 +364,8 @@ public sealed class PageLifecycleTests
         var failed = await host.Navigation.NavigateAsync(Page.At(2));
 
         Assert.That(failed.Status, Is.EqualTo(UiNavigationStatus.Failed));
+        Assert.That(failed.Error?.Message, Is.EqualTo(mainAlreadyAttached
+            ? "A new page view must be unattached." : "A new page section must be unattached."));
         Assert.That(host.Navigation.Snapshot, Is.SameAs(before));
         Assert.That(host.View, Is.SameAs(view));
         Assert.That(firstSection.Disposals, Is.EqualTo(1));
