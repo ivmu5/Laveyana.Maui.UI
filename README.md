@@ -264,6 +264,12 @@ Submit CPU, I/O, or serial work with its resource request. Admission is bounded 
 
 A single-flight key joins compatible work in the same group. Cancel a wait independently with its token, or call `CancelAsync()` to cancel the shared job. Retry requires an explicit policy for a safe repeat. Group disposal waits for work to stop cooperatively.
 
+### Observable state runtime
+
+`IObservableState` exposes property change notifications, batched updates and snapshots of committed revisions. Apply mutations on the owning context and read committed snapshots from background work. Computed properties evaluate in dependency order and an unchanged value leaves the revision intact.
+
+Keep the handle returned by `Subscribe` while the observer is active. Suspension affects that observer's delivery and continues ordinary property notifications. A full buffer refreshes the observer from the current snapshot when it resumes. The next development stage supplies property declarations through the V1 source generator.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
