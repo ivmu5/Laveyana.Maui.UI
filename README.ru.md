@@ -224,6 +224,24 @@ var result = UiResult<int>.Success(maximum);
 
 Чтобы принимать события `UiDiagnosticEvent` из `UiDiagnostics.TryWrite`, зарегистрируйте `IUiDiagnosticSink` в контейнере. События получают метку времени от `TimeProvider` хоста. По умолчанию создание событий отключено. Указывайте стабильные имена подсистем и событий и передавайте данные, необходимые для диагностики.
 
+### Координатор ресурсов
+
+Используйте координатор из области приложения для всех задач, которые делят общий бюджет. Разрешение учитывает CPU, чтение и запись до вызова `Dispose()`.
+
+```csharp
+using Laveyana.Maui.UI.Resources;
+
+var analysis = new UiKey<UiResourceGroup>("analysis");
+builder.Services.AddLaveyanaResources(new UiResourceProfile(new(6, 2, 1), reservedCpu: 1,
+    groups: [new(analysis, new(3, 1, 1))]));
+
+var resources = application.Services.GetRequiredService<UiResourceCoordinator>();
+using var lease = await resources.AcquireAsync(new(analysis, 1, 2, 3, Reads: 1), application.Stopping);
+int workers = lease.Granted.Cpu;
+```
+
+Запросы получают все обязательные ресурсы вместе. Приоритет растёт со временем ожидания, а при равном приоритете первым идёт старший запрос. Пока он ждёт освобождения нужных ресурсов, могут работать независимые запросы и критичные задачи в пределах резерва. `UpdateProfile` сразу меняет условия выдачи новых разрешений. Действующие разрешения сохраняются до освобождения. При заполненной очереди вызывающий код получает ошибку. `GetUsage()` показывает занятые ресурсы и длину очереди.
+
 ### Оформление и настройки
 
 Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
