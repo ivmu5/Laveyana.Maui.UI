@@ -111,3 +111,43 @@ duplicate/overlap refusal, host-level job admission, coalesced reveal,
 hidden sampling, 120 synthetic display ticks, and sampling failure isolation.
 Actual Windows/Android animation, scrolling, memory and CPU cost remain
 device acceptance tasks.
+
+## Accumulating transient events
+
+Use TryAppendNotification with an explicit ordinal key scoped to one host
+for repeated actions such as adding tracks to a playback queue. An existing
+live card with that key is updated in place; no additional card or entrance
+animation is created. Different keys never merge even when their title is
+identical. Each accepted call counts one event, including repeated identical
+text. The latest title is displayed with the total count, and priority can
+increase but not decrease within the current card. The card stays in its
+existing position (retention age is still based on original admission).
+The normal transient expiry timer is restarted, subject to hover and
+presentation pause. A collapsed card remains collapsed.
+
+```csharp
+bool shown = notifications.TryAppendNotification(
+    "player.queue.add",
+    "Added to queue",
+    $"{track.Artist} — {track.Title}",
+    out var card);
+```
+
+UiNotificationPolicy.MaximumAccumulatedItems defaults to 8 (range 1–128).
+Only the newest item lines are stored, in chronological order, with an
+omitted-earlier-count prefix and a total in the title. Each item contributes
+one logical line (embedded line breaks are replaced with spaces) and is
+limited to 512 UTF-16 code units, with ellipsis for longer text. The counter
+saturates at long.MaxValue. A notification is not a permanent event log;
+application queue contents remain the source of truth. No entity references
+are retained by the accumulator.
+
+Appending to a matching live card does not require another admission slot.
+If the old card has expired, is exiting, was evicted, manually dismissed,
+or cleared, a later event needs a new card and obeys normal priority and
+capacity policy. If that admission is refused the method returns false,
+with no pending event history. Ordinary ShowNotification calls and job
+groups are unaffected. Accumulation is UI-thread-owned, not a thread-safe
+event queue or a batch rendering scheduler. Use dispatcher marshaling from
+background threads; for large imports aggregate at the application boundary
+if per-event UI updates become expensive.
