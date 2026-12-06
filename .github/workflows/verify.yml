@@ -152,3 +152,14 @@ jobs:
           name: android-nuget-candidate
           path: artifacts/candidate
       - run: python tools/check_candidate_packages.py artifacts/candidate
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.4xx
+      - name: Export candidate API signatures
+        run: dotnet run --project tools/ApiSnapshot/ApiSnapshot.csproj -c Release -- artifacts/candidate artifacts/api-surface.json "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-api-surface
+          path: artifacts/api-surface.json
+          if-no-files-found: error
+          retention-days: 30
