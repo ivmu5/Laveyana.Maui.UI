@@ -18,16 +18,20 @@ state.PropertyChanged += (sender, args) =>
     names.Add(args.PropertyName);
 };
 
-var initial = state.CaptureSnapshot();
+int batches = 0;
+var observation = model.Subscribe(_ => batches++);
+var initial = model.CaptureSnapshot();
 Require(initial.Get(Mixer.ObservableKeys.Total) == 3, "The initial snapshot did not include both models.");
-using (state.BeginUpdate())
+using (model.BeginUpdate())
 {
     model.Level = 4;
     model.Trim = 5;
     Require(state.Revision == 0 && names.Count == 0, "A batch published before commit.");
 }
-var committed = state.CaptureSnapshot();
+var committed = model.CaptureSnapshot();
 model.Level = model.Level;
+Require(model.GetRevision() == 1 && batches == 1, "Concrete-model state extensions did not preserve the commit contract.");
+observation.Dispose();
 Require(state.Revision == 1 && ReferenceEquals(committed, state.CaptureSnapshot()), "An unchanged value advanced the revision.");
 Require(committed.Get(MixerBase.ObservableKeys.Level) == 4 && committed.Get(Mixer.ObservableKeys.Total) == 9,
     "The committed snapshot did not contain both models.");
@@ -63,6 +67,7 @@ await navigation.NavigateAsync(track.At(1));
 await navigation.NavigateAsync(track.At(2));
 var input = new UiInputRouter(new PackageDispatcher());
 using var pageInput = input.RegisterNavigation(UiInputLayer.PageScope, navigation);
+Require(input.Resolve(UiInputGesture.Escape) == UiInputAction.Back, "The packaged Escape binding did not navigate back.");
 Require(input.Resolve(UiInputGesture.MouseBack) == UiInputAction.Back, "The packaged mouse Back binding was not available.");
 var back = await input.RouteAsync(new(UiInputAction.Back, UiInputSource.Mouse));
 Require(back.Status == UiInputStatus.Handled && navigation.Snapshot.Current?.Page.Get(track) == 1 && navigation.CanGoForward,
@@ -77,7 +82,7 @@ await diagnostics.ExportAsync(exported);
 exported.Position = 0;
 using var report = JsonDocument.Parse(exported);
 var samples = report.RootElement.GetProperty("samples");
-Require(samples.GetArrayLength() == 2 && samples[0].GetProperty("value").GetDouble() == navigation.Snapshot.Revision &&
+Require(report.RootElement.GetProperty("overwritten").GetInt64() == 1 && samples.GetArrayLength() == 2 && samples[0].GetProperty("value").GetDouble() == navigation.Snapshot.Revision &&
     samples[1].GetProperty("error").GetBoolean() && !samples[1].TryGetProperty("message", out _),
     "The packaged diagnostics did not export a bounded metadata snapshot.");
 Console.WriteLine("The packaged observable, navigation, input, and diagnostics APIs passed their behavioral checks.");

@@ -25,6 +25,8 @@ public sealed class JobNotificationTests
             Assert.That(jobs.TryTrack(job, "Import"), Is.True);
             Assert.That(jobs.TryTrack(job, "Duplicate"), Is.True);
             Assert.That(jobs.TryTrack(next, "Export"), Is.False);
+            Assert.That(jobs.ActiveCount, Is.EqualTo(1));
+            Assert.That(jobs.RejectedTrackingAttempts, Is.EqualTo(1));
             var expanded = Stack(root, 90);
             var compact = Stack(root, 89);
             var card = expanded.Children.OfType<Border>().Single();
@@ -56,6 +58,8 @@ public sealed class JobNotificationTests
             Assert.That(compact.Children.OfType<Border>().Single(), Is.SameAs(card));
             Assert.That(jobs.TryTrack(job, "Duplicate completed"), Is.True);
             Assert.That(jobs.TryTrack(next, "Export"), Is.True);
+            Assert.That(jobs.ActiveCount, Is.EqualTo(1));
+            Assert.That(jobs.RejectedTrackingAttempts, Is.EqualTo(1));
             next.Complete(UiResult<int>.Failure(new("disk.full", "The disk is full.")));
             timer.Fire();
             Assert.That(Text(expanded), Does.Contain("The disk is full."));

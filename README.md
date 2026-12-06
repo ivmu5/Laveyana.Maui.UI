@@ -34,6 +34,8 @@ Use a .NET 10 MAUI project with the workloads for its target platforms. The repo
 dotnet add package Laveyana.Maui.UI
 ```
 
+The development branch contains V1 preparation changes not yet published on NuGet. Use the published-version documentation or pinned source builds for integration; do not distribute CI candidates under the old published version. See [V1 readiness](docs/v1-release-readiness.md).
+
 Add platform packages only to the matching targets. All three are released together; use the same published version. Version numbers follow `v.YY.MM.vv` rather than SemVer; major zero indicates an API that may change. The Git tag uses a `v` prefix, the NuGet version does not.
 
 <details>
@@ -352,6 +354,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 [Input and rendering reliability (S07)](docs/v1-input-rendering.md) describes Escape routing and isolated frame faults.
 
 [Stress and device verification (S08)](docs/v1-stress-device-verification.md) documents deterministic stress workloads and outstanding physical-device acceptance.
+
+[V1 release preparation (S09)](docs/v1-release-readiness.md) records the API contract, migration limits and outstanding release gates. CI only prepares and inspects packages; publication requires an explicitly published GitHub Release.
 
 ### RAM transactions and persistence
 
