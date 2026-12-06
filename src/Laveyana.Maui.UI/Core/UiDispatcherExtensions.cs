@@ -7,7 +7,7 @@ public static class UiDispatcherExtensions
     /// <param name="dispatcher">The dispatcher of the UI being updated.</param>
     /// <param name="callback">The callback to run.</param>
     /// <param name="cancellationToken">A token that cancels work before the callback starts.</param>
-    /// <remarks>An executing callback runs to completion. Use the owning scope's stopping token for work that ends with the scope.</remarks>
+    /// <remarks>An executing callback runs to completion. The caller's ExecutionContext flows to the dispatched action unless flow is suppressed. Use the owning scope's stopping token for work that ends with the scope.</remarks>
     /// <exception cref="ArgumentNullException"><paramref name="dispatcher"/> or <paramref name="callback"/> is null.</exception>
     /// <exception cref="OperationCanceledException">Cancellation was requested before the callback started.</exception>
     /// <exception cref="InvalidOperationException">The dispatcher rejected the callback.</exception>
@@ -24,6 +24,13 @@ public static class UiDispatcherExtensions
             return;
         }
 
+        // Native dispatchers need not flow ExecutionContext. Preserve logical callback guards
+        // (including navigation and job execution) for the action, without changing UI affinity.
+        if (ExecutionContext.Capture() is { } context)
+        {
+            var original = callback;
+            callback = () => ExecutionContext.Run(context, static state => ((Action)state!).Invoke(), original);
+        }
         var work = new PendingDispatch(callback, cancellationToken);
         using var registration = cancellationToken.UnsafeRegister(static state => ((PendingDispatch)state!).Cancel(), work);
         if (!work.Completion.IsCompleted)

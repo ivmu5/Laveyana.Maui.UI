@@ -71,6 +71,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private UiWorkspacePageOptions? _pageOptions;
     private UiWorkspaceViewport? _viewport;
     private UiOverlayHost? _overlays;
+    private UiNavigationService? _navigation;
     private UiNotificationHost? _notifications;
     private Grid? _notificationSurface;
     private UiAnimationCoordinator? _animations;
@@ -138,11 +139,52 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         return _animations;
     }
 
+    /// <summary>Attaches the window-owned navigation coordinator. Use the returned Input for all native adapters and controls.</summary>
+    public UiNavigationService UseNavigation(UiNavigationScope root, UiInputRouter? input = null, UiNavigationServiceOptions? options = null)
+    {
+        VerifyAccess();
+        ArgumentNullException.ThrowIfNull(root);
+        if (_navigation is { } existing)
+        {
+            if (!ReferenceEquals(existing.Root, root) || input is not null && !ReferenceEquals(existing.Input, input))
+                throw new InvalidOperationException("The workspace already owns another navigation service.");
+            return existing;
+        }
+        input ??= _overlays?.Router ?? new UiInputRouter(_owner);
+        if (_overlays is { } overlays && !ReferenceEquals(overlays.Router, input))
+            throw new InvalidOperationException("Navigation must use the existing overlay router.");
+        if (!ReferenceEquals(input.Owner, _owner))
+            throw new ArgumentException("Navigation must use the workspace dispatcher.", nameof(input));
+        return _navigation = new UiNavigationService(input, root, options, Context.Scope.Stopping);
+    }
+
+    /// <summary>Creates window navigation using the configuration registered in MauiProgram.</summary>
+    public UiNavigationService UseNavigation(IUiNavigationPresenter presenter, UiInputRouter? input = null)
+    {
+        VerifyAccess();
+        ArgumentNullException.ThrowIfNull(presenter);
+        if (_navigation is not null) throw new InvalidOperationException("The workspace already owns navigation.");
+        var configuration = Context.Services.GetService<UiNavigationConfiguration>() ?? new UiNavigationConfigurationBuilder().Build();
+        input ??= _overlays?.Router ?? configuration.CreateInputRouter(_owner);
+        if (!ReferenceEquals(input.Owner, _owner) || _overlays is { } overlays && !ReferenceEquals(overlays.Router, input))
+            throw new ArgumentException("Use the workspace dispatcher and its overlay router.", nameof(input));
+        return _navigation = configuration.CreateService(input, presenter, Context.Scope.Stopping);
+    }
+
+    /// <summary>Gets the coordinated navigation service, if enabled.</summary>
+    public UiNavigationService? Navigation => _navigation;
+
+    /// <summary>Enables overlays using the coordinated navigation service's input.</summary>
+    public UiOverlayHost UseOverlays() => UseOverlays(_navigation?.Input
+        ?? throw new InvalidOperationException("Enable window navigation first."));
+
     /// <summary>Enables the shared overlay stack for this window and its input router.</summary>
     public UiOverlayHost UseOverlays(UiInputRouter input)
     {
         VerifyAccess();
         ArgumentNullException.ThrowIfNull(input);
+        if (_navigation is { } navigation && !ReferenceEquals(navigation.Input, input))
+            throw new InvalidOperationException("Use the window navigation service's router.");
         if (_overlays is { } existing)
         {
             if (!ReferenceEquals(existing.Router, input))
@@ -230,7 +272,13 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     /// <summary>Applies page-specific overrides, or queues them until the first client measurement.</summary>
     public UiResult<UiWorkspaceLayoutPlan?> SetPage(UiWorkspacePageOptions? options)
     {
-        VerifyAccess();
+        // Allow the owned presenter to detach page sections during ordered window shutdown.
+        if (options is not null || !_closing || _navigation is null) VerifyAccess();
+        else
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_owner.IsDispatchRequired) throw new InvalidOperationException("Update the workspace on its window dispatcher.");
+        }
         if (_rendering) return UiResult<UiWorkspaceLayoutPlan?>.Failure(new UiError("workspace.busy", "The workspace is applying a layout."));
         var copy = options?.Copy();
         if (_viewport is { } viewport)
@@ -383,7 +431,11 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
             Task ready = Task.CompletedTask;
             await _owner.InvokeAsync(() => ready = AwaitRender()).ConfigureAwait(false);
             await ready.ConfigureAwait(false);
-            await _owner.InvokeAsync(Detach).ConfigureAwait(false);
+            try
+            {
+                if (_navigation is { } navigation) await navigation.DisposeAsync().ConfigureAwait(false);
+            }
+            finally { await _owner.InvokeAsync(Detach).ConfigureAwait(false); }
         }
         finally { await Context.Scope.DisposeAsync().ConfigureAwait(false); }
     }
@@ -402,6 +454,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private void Detach()
     {
         _closed = true;
+        _navigation = null;
         Root.SizeChanged -= OnSizeChanged;
         Context.Window.Destroying -= OnDestroying;
         if (_animations is { } animations)
@@ -472,6 +525,17 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 /// <summary>Registers a workspace definition for use in MauiProgram.</summary>
 public static class UiWorkspaceRegistration
 {
+    /// <summary>Registers immutable navigation defaults; each workspace creates its own service.</summary>
+    public static MauiAppBuilder ConfigureNavigation(this MauiAppBuilder builder, Action<UiNavigationConfigurationBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(configure);
+        var navigation = new UiNavigationConfigurationBuilder();
+        configure(navigation);
+        builder.Services.AddSingleton(navigation.Build());
+        return builder;
+    }
+
     /// <summary>Validates an app's workspace profiles and registers the shared factory.</summary>
     public static MauiAppBuilder UseLaveyanaWorkspace(this MauiAppBuilder builder, Action<UiWorkspaceBuilder> configure)
     {

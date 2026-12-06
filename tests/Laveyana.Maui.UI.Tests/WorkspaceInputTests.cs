@@ -33,10 +33,10 @@ public sealed class WorkspaceInputTests
         var page = new UiPageKey<int>("track");
         var definition = new UiPageDefinition(_ => new(new Label()));
         var presenter = new UiPageLifecyclePresenter(workspace, outlet, owner, _ => definition);
-        await using var navigation = new UiNavigationScope(presenter, new() { HomePage = page.At(0), Mode = UiNavigationMode.History },
-            workspace.Context.Scope.Stopping);
-        using var history = router.RegisterNavigation(UiInputLayer.PageScope, navigation);
-        using var home = router.RegisterHome(navigation);
+        var navigation = new UiNavigationScope(presenter, new() { HomePage = page.At(0), Mode = UiNavigationMode.History });
+        var service = workspace.UseNavigation(navigation, router);
+        Assert.That(workspace.Navigation, Is.SameAs(service));
+        Assert.That(service.Input, Is.SameAs(router));
         await navigation.NavigateAsync(page.At(1));
         await navigation.NavigateAsync(page.At(2));
 
@@ -56,6 +56,9 @@ public sealed class WorkspaceInputTests
         ((IButton)homeButton).Clicked();
         Assert.That(homeButton.LastOutcome.Status, Is.EqualTo(UiInputStatus.Handled));
         Assert.That(navigation.Snapshot.Current!.Page.Get(page), Is.Zero);
+        await workspace.DisposeAsync();
+        Assert.That(navigation.Snapshot.Current, Is.Null);
+        Assert.That((await service.BackAsync()).Status, Is.EqualTo(UiNavigationStatus.Cancelled));
     }
 
     private sealed class ImmediateDispatcher : IUiDispatcher

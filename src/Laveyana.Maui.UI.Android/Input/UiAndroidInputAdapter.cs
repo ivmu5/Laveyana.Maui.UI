@@ -150,8 +150,7 @@ public sealed class UiAndroidInputAdapter : IDisposable
             bool systemBack = input.Source is UiInputSource.SystemBack or UiInputSource.PredictiveBack;
             if (systemBack) _routingSystemBack = false;
             if (result.Status == UiInputStatus.Failed) LastError = result.Error;
-            if (result.Status == UiInputStatus.NotHandled &&
-                (systemBack || input.Action == UiInputAction.Back && input.Gesture != UiInputGesture.Escape)) PassToPlatform();
+            if (result.Status == UiInputStatus.NotHandled && systemBack) PassToPlatform();
         });
     }
 

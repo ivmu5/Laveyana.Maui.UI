@@ -321,6 +321,194 @@ public sealed class NavigationScopeTests
         Assert.That(PageNumbers(scope), Is.EqualTo(new[] { 1, 2 }));
     }
 
+    [TestCase("guard")]
+    [TestCase("prepare")]
+    [TestCase("apply")]
+    [TestCase("rollback")]
+    [TestCase("cleanup")]
+    public async Task PresenterCallbacksRejectNestedNavigationAndShutdownWithoutHanging(string phase)
+    {
+        var presenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        await using var other = new UiNavigationScope(new Presenter());
+        await scope.NavigateAsync(Track.At(1));
+        int calls = 0;
+        async ValueTask Check()
+        {
+            calls++;
+            var nested = await scope.NavigateAsync(Track.At(3)).WaitAsync(Deadline);
+            Assert.That(nested.Status, Is.EqualTo(UiNavigationStatus.Failed));
+            Assert.That(nested.Error?.Code, Is.EqualTo("navigation.reentrant"));
+            Assert.That((await other.NavigateAsync(Track.At(4)).WaitAsync(Deadline)).Error?.Code,
+                Is.EqualTo("navigation.reentrant"));
+            Assert.Throws<InvalidOperationException>(() => scope.DisposeAsync());
+        }
+        switch (phase)
+        {
+            case "guard": presenter.Guard = async (_, _) => { await Check(); return true; }; break;
+            case "prepare": presenter.OnPrepare = (_, _) => Check(); break;
+            case "apply": presenter.OnApply = (_, _) => Check(); break;
+            case "rollback":
+                presenter.OnApply = (_, _) => throw new InvalidOperationException("apply failed");
+                presenter.OnRollback = Check;
+                break;
+            case "cleanup": presenter.OnCleanup = Check; break;
+        }
+        var result = await scope.NavigateAsync(Track.At(2)).WaitAsync(Deadline);
+        Assert.That(calls, Is.EqualTo(1));
+        Assert.That(result.Status, Is.EqualTo(phase == "rollback" ? UiNavigationStatus.Failed : UiNavigationStatus.Applied));
+        Assert.That(scope.Snapshot.Current!.Page.Get(Track), Is.EqualTo(phase == "rollback" ? 1 : 2));
+        Assert.That(scope.LastCallbackError, Is.Null);
+        presenter.Guard = null;
+        presenter.OnApply = presenter.OnPrepare = null;
+        presenter.OnRollback = presenter.OnCleanup = null;
+        Assert.That((await scope.NavigateAsync(Track.At(5))).Status, Is.EqualTo(UiNavigationStatus.Applied));
+    }
+
+    [Test]
+    public async Task CallbackGuardSurvivesDispatcherWithoutNativeExecutionContextFlow()
+    {
+        var presenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        var dispatcher = new NonFlowingDispatcher();
+        UiNavigationOutcome? nested = null;
+        presenter.OnApply = async (_, token) =>
+        {
+            await dispatcher.InvokeAsync(() =>
+            {
+                nested = scope.NavigateAsync(Track.At(9), cancellationToken: token).WaitAsync(Deadline).GetAwaiter().GetResult();
+                Assert.Throws<InvalidOperationException>(() => scope.DisposeAsync());
+            }, token);
+        };
+        Assert.That((await scope.NavigateAsync(Track.At(1)).WaitAsync(Deadline)).Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That(nested?.Error?.Code, Is.EqualTo("navigation.reentrant"));
+    }
+
+    [Test]
+    public async Task RequestStopFromGuardCancelsAdmissionAndExternalJoinClosesChildrenOnce()
+    {
+        var presenter = new Presenter();
+        var childPresenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        var child = scope.CreateChild(childPresenter);
+        await scope.NavigateAsync(Track.At(1));
+        presenter.Guard = (_, _) =>
+        {
+            scope.RequestStop();
+            scope.RequestStop();
+            return ValueTask.FromResult(true);
+        };
+        Assert.That((await scope.NavigateAsync(Track.At(2)).WaitAsync(Deadline)).Status, Is.EqualTo(UiNavigationStatus.Cancelled));
+        await Task.WhenAll(scope.DisposeAsync().AsTask(), scope.DisposeAsync().AsTask()).WaitAsync(Deadline);
+        Assert.That(presenter.Closed, Is.EqualTo(1));
+        Assert.That(childPresenter.Closed, Is.EqualTo(1));
+        Assert.That((await child.NavigateAsync(Track.At(3))).Status, Is.EqualTo(UiNavigationStatus.Cancelled));
+        Assert.That((await scope.NavigateAsync(Track.At(3))).Status, Is.EqualTo(UiNavigationStatus.Cancelled));
+    }
+
+    [Test]
+    public async Task ShutdownPresenterCannotJoinItselfAndRequestStopIsIdempotent()
+    {
+        var presenter = new Presenter();
+        var scope = new UiNavigationScope(presenter);
+        presenter.OnClose = () =>
+        {
+            scope.RequestStop();
+            Assert.Throws<InvalidOperationException>(() => scope.DisposeAsync());
+            return ValueTask.CompletedTask;
+        };
+        await scope.DisposeAsync().AsTask().WaitAsync(Deadline);
+        Assert.That(presenter.Closed, Is.EqualTo(1));
+        Assert.That(scope.LastCallbackError, Is.Null);
+    }
+
+    [Test]
+    public async Task DeferredNavigationRunsAfterCommitAndCleanupAndCannotChainIndefinitely()
+    {
+        var presenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        var revisions = new List<long>();
+        scope.Changed += (_, snapshot) => revisions.Add(snapshot.Revision);
+        bool deferred = false, duplicate = true, chained = true;
+        presenter.OnApply = (change, _) =>
+        {
+            if (change.Next!.Page.Get(Track) == 1)
+            {
+                deferred = scope.TryDeferNavigate(Track.At(2));
+                duplicate = scope.TryDeferNavigate(Track.At(3));
+            }
+            else
+            {
+                Assert.That(presenter.DisposedPreparations, Is.EqualTo(1));
+                chained = scope.TryDeferNavigate(Track.At(3));
+            }
+            return ValueTask.CompletedTask;
+        };
+        Assert.That(scope.TryDeferNavigate(Track.At(1)), Is.False);
+        var result = await scope.NavigateAsync(Track.At(1)).WaitAsync(Deadline);
+        Assert.That(result.Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That(result.Snapshot.Current!.Page.Get(Track), Is.EqualTo(1));
+        Assert.That(PageNumbers(scope), Is.EqualTo(new[] { 1, 2 }));
+        Assert.That(revisions, Is.EqualTo(new long[] { 1, 2 }));
+        Assert.That(deferred, Is.True);
+        Assert.That(duplicate, Is.False);
+        Assert.That(chained, Is.False);
+    }
+
+    [Test]
+    public async Task DeferredRequestIsDroppedOnFailureAndOnNewerObserverCommit()
+    {
+        var presenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        presenter.OnApply = (_, _) =>
+        {
+            Assert.That(scope.TryDeferNavigate(Track.At(2)), Is.True);
+            throw new InvalidOperationException("rejected apply");
+        };
+        Assert.That((await scope.NavigateAsync(Track.At(1))).Status, Is.EqualTo(UiNavigationStatus.Failed));
+        Assert.That(scope.Snapshot.Current, Is.Null);
+        presenter.OnApply = (change, _) =>
+        {
+            if (change.Next!.Page.Get(Track) == 1) Assert.That(scope.TryDeferNavigate(Track.At(2)), Is.True);
+            return ValueTask.CompletedTask;
+        };
+        scope.Changed += (_, snapshot) =>
+        {
+            if (snapshot.Revision == 1) scope.NavigateAsync(Track.At(3)).GetAwaiter().GetResult();
+        };
+        Assert.That((await scope.NavigateAsync(Track.At(1))).Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That(PageNumbers(scope), Is.EqualTo(new[] { 1, 3 }));
+    }
+
+    [Test]
+    public async Task CapturedCallbackContextStopsBeingActiveAfterTransition()
+    {
+        var presenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<UiNavigationOutcome>? later = null;
+        presenter.OnApply = (_, _) =>
+        {
+            later = Task.Run(async () => { await release.Task; return await scope.NavigateAsync(Track.At(2)); });
+            return ValueTask.CompletedTask;
+        };
+        await scope.NavigateAsync(Track.At(1));
+        presenter.OnApply = null;
+        release.TrySetResult();
+        Assert.That((await later!.WaitAsync(Deadline)).Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That(PageNumbers(scope), Is.EqualTo(new[] { 1, 2 }));
+    }
+
+    private sealed class NonFlowingDispatcher : IUiDispatcher
+    {
+        public bool IsDispatchRequired => true;
+        public bool TryDispatch(Action callback)
+        {
+            using (ExecutionContext.SuppressFlow()) _ = Task.Run(callback);
+            return true;
+        }
+    }
+
     private static int[] PageNumbers(UiNavigationScope scope) =>
         scope.Snapshot.History.Select(entry => entry.Page.Get(Track)).ToArray();
 
@@ -329,6 +517,7 @@ public sealed class NavigationScopeTests
         internal Func<UiNavigationPresentation, CancellationToken, ValueTask<bool>>? Guard;
         internal Func<UiNavigationPresentation, CancellationToken, ValueTask>? OnPrepare;
         internal Func<UiNavigationPresentation, CancellationToken, ValueTask>? OnApply;
+        internal Func<ValueTask>? OnRollback, OnCleanup, OnClose;
         internal UiNavigationEntry? Active;
         internal int Prepared;
         internal int DisposedPreparations;
@@ -349,7 +538,7 @@ public sealed class NavigationScopeTests
         {
             Closed++;
             Active = null;
-            return ValueTask.CompletedTask;
+            return OnClose?.Invoke() ?? ValueTask.CompletedTask;
         }
 
         private sealed class Activation(Presenter owner, UiNavigationPresentation presentation) : IUiNavigationActivation
@@ -364,13 +553,13 @@ public sealed class NavigationScopeTests
             {
                 owner.Active = presentation.Previous;
                 owner.RolledBack++;
-                return ValueTask.CompletedTask;
+                return owner.OnRollback?.Invoke() ?? ValueTask.CompletedTask;
             }
 
             public ValueTask DisposeAsync()
             {
                 Interlocked.Increment(ref owner.DisposedPreparations);
-                return ValueTask.CompletedTask;
+                return owner.OnCleanup?.Invoke() ?? ValueTask.CompletedTask;
             }
         }
     }

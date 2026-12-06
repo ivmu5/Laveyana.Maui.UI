@@ -357,6 +357,10 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [V1 release preparation (S09)](docs/v1-release-readiness.md) records the API contract, migration limits and outstanding release gates. CI only prepares and inspects packages; publication requires an explicitly published GitHub Release.
 
+[Navigation callback safety (R01)](docs/v1-navigation-reentrancy.md) documents non-joining shutdown and bounded follow-up navigation.
+
+[Window navigation service](docs/v1-navigation-service.md) connects device input, scope operations, bounded admission and window lifetime.
+
 ### RAM transactions and persistence
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.

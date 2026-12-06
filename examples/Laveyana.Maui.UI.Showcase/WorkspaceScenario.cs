@@ -36,9 +36,8 @@ internal sealed class WorkspaceScenario
     private readonly UiNotificationHost _notifications;
     private readonly UiJobNotificationAdapter _jobCards;
     private readonly UiOverlayHost _overlays;
-    private readonly UiNavigationScope _navigation;
+    private readonly UiNavigationService _navigation;
     private readonly UiPageLifecyclePresenter _pages;
-    private readonly IDisposable _back, _home;
     private UiAndroidInputAdapter? _nativeInput;
     private Task? _closing;
 
@@ -73,15 +72,13 @@ internal sealed class WorkspaceScenario
         _overlays = _workspace.UseOverlays(input);
         _pages = new UiPageLifecyclePresenter(_workspace, content, dispatcher,
             address => ReferenceEquals(address.Key, Choice) ? new(CreateChoice) : new(CreateHome), visibility: _animation.Visibility);
-        _navigation = new UiNavigationScope(_pages, new() { StartPage = Home.At(0), HomePage = Home.At(0) },
-            _workspace.Context.Scope.Stopping);
-        _back = input.RegisterNavigation(UiInputLayer.PageScope, _navigation);
-        _home = input.RegisterHome(_navigation);
+        _navigation = _workspace.UseNavigation(new UiNavigationScope(_pages,
+            new() { StartPage = Home.At(0), HomePage = Home.At(0) }), input);
         Window.Created += (_, _) =>
         {
             if (Window.Handler?.PlatformView is AndroidX.Activity.ComponentActivity activity)
                 _nativeInput = new(activity, input);
-            _ = RunAsync(async () => { await _navigation.StartAsync(); });
+            _ = RunAsync(async () => { await _navigation.Root.StartAsync(); });
         };
         Window.Activated += (_, _) => _animation.SetReducedMotion(!UiAndroidFrameLoop.SystemAnimationsEnabled);
         Window.Destroying += (_, _) => _ = CloseAsync();
@@ -125,7 +122,7 @@ internal sealed class WorkspaceScenario
 
     private async Task ChooseAsync()
     {
-        var opened = await _navigation.OpenForResultAsync<int, int>(Choice, 0);
+        var opened = await _navigation.Root.OpenForResultAsync<int, int>(Choice, 0);
         if (!opened.TryGetValue(out var session)) return;
         var result = await session.Completion;
         if (result.TryGetValue(out int choice)) _state.LastChoice = choice;
@@ -163,7 +160,7 @@ internal sealed class WorkspaceScenario
             _diagnostics.TryWriteMetric("jobs", "running", jobs.Running);
             _diagnostics.TryWriteMetric("pages", "retained", _pages.RetainedPageCount);
             _diagnostics.TryWriteMetric("pages", "visual-activities", _pages.ActivePage?.VisualActivityCount ?? 0);
-            _diagnostics.TryWriteMetric("navigation", "revision", _navigation.Snapshot.Revision);
+            _diagnostics.TryWriteMetric("navigation", "revision", _navigation.Root.Snapshot.Revision);
             _diagnostics.TryWriteMetric("frames", "source-ticks", frames.SourceTicks);
             _diagnostics.TryWriteMetric("frames", "window-frames", frames.WindowFrames);
             _diagnostics.TryWriteMetric("frames", "callbacks", frames.SubscriberCallbacks);
@@ -199,8 +196,7 @@ internal sealed class WorkspaceScenario
     {
         _nativeInput?.Dispose();
         _nativeInput = null;
-        _back.Dispose();
-        _home.Dispose();
+        _navigation.RequestStop();
         try
         {
             try { await _jobs.DisposeAsync(); }
