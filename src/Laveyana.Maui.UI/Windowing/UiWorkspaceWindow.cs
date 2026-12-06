@@ -158,6 +158,19 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         return _navigation = new UiNavigationService(input, root, options, Context.Scope.Stopping);
     }
 
+    /// <summary>Creates window navigation using the configuration registered in MauiProgram.</summary>
+    public UiNavigationService UseNavigation(IUiNavigationPresenter presenter, UiInputRouter? input = null)
+    {
+        VerifyAccess();
+        ArgumentNullException.ThrowIfNull(presenter);
+        if (_navigation is not null) throw new InvalidOperationException("The workspace already owns navigation.");
+        var configuration = Context.Services.GetService<UiNavigationConfiguration>() ?? new UiNavigationConfigurationBuilder().Build();
+        input ??= _overlays?.Router ?? configuration.CreateInputRouter(_owner);
+        if (!ReferenceEquals(input.Owner, _owner) || _overlays is { } overlays && !ReferenceEquals(overlays.Router, input))
+            throw new ArgumentException("Use the workspace dispatcher and its overlay router.", nameof(input));
+        return _navigation = configuration.CreateService(input, presenter, Context.Scope.Stopping);
+    }
+
     /// <summary>Gets the coordinated navigation service, if enabled.</summary>
     public UiNavigationService? Navigation => _navigation;
 
@@ -512,6 +525,17 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 /// <summary>Registers a workspace definition for use in MauiProgram.</summary>
 public static class UiWorkspaceRegistration
 {
+    /// <summary>Registers immutable navigation defaults; each workspace creates its own service.</summary>
+    public static MauiAppBuilder ConfigureNavigation(this MauiAppBuilder builder, Action<UiNavigationConfigurationBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(configure);
+        var navigation = new UiNavigationConfigurationBuilder();
+        configure(navigation);
+        builder.Services.AddSingleton(navigation.Build());
+        return builder;
+    }
+
     /// <summary>Validates an app's workspace profiles and registers the shared factory.</summary>
     public static MauiAppBuilder UseLaveyanaWorkspace(this MauiAppBuilder builder, Action<UiWorkspaceBuilder> configure)
     {

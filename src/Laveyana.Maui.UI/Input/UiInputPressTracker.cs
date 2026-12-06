@@ -41,11 +41,10 @@ public sealed class UiInputPressTracker : IDisposable
 
         var held = new HeldGesture(gesture, new UiInputRequest(action, source) { Gesture = gesture }, _clock.GetTimestamp());
         _pending.Add(gesture, held);
-        if (action == UiInputAction.Back && gesture != UiInputGesture.Escape &&
-            source is UiInputSource.Mouse or UiInputSource.Keyboard or UiInputSource.Control)
+        if (_router.ResolveHold(gesture, action, source, _hold) is { } hold)
         {
-            held.CanHold = true;
-            held.Timer = _clock.CreateTimer(_ => _ = CompleteHoldAsync(held), null, _hold, Timeout.InfiniteTimeSpan);
+            held.Hold = hold;
+            held.Timer = _clock.CreateTimer(_ => _ = CompleteHoldAsync(held), null, hold.Duration, Timeout.InfiniteTimeSpan);
         }
         return true;
     }
@@ -58,8 +57,8 @@ public sealed class UiInputPressTracker : IDisposable
         held.Timer?.Dispose();
         if (!held.Consumed)
         {
-            var input = held.CanHold && _clock.GetElapsedTime(held.Started) >= _hold
-                ? held.Input with { Action = UiInputAction.Home } : held.Input;
+            var input = held.Hold is { } hold && _clock.GetElapsedTime(held.Started) >= hold.Duration
+                ? held.Input with { Action = hold.Action } : held.Input;
             _ = SubmitAsync(input);
         }
         return true;
@@ -101,7 +100,7 @@ public sealed class UiInputPressTracker : IDisposable
             {
                 if (!_pending.TryGetValue(held.Gesture, out var pending) || !ReferenceEquals(held, pending) || held.Consumed) return;
                 held.Consumed = true;
-                _ = SubmitAsync(held.Input with { Action = UiInputAction.Home });
+                if (held.Hold is { } hold) _ = SubmitAsync(held.Input with { Action = hold.Action });
             }).ConfigureAwait(false);
         }
         catch (Exception failure) { RecordError(failure); }
@@ -133,7 +132,7 @@ public sealed class UiInputPressTracker : IDisposable
         internal UiInputRequest Input { get; } = input;
         internal long Started { get; } = started;
         internal ITimer? Timer;
-        internal bool CanHold;
+        internal UiInputHoldBinding? Hold;
         internal bool Consumed;
     }
 }

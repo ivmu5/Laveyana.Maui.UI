@@ -65,6 +65,26 @@ Source/gesture remain available to transient input handlers. Platform fallback f
 native Android Back is still provided by the adapter. Unhandled mouse Back and Escape no longer trigger Android's native exit fallback. Custom raw routers, direct
 presenter calls and custom dispatchers that suppress execution-context flow are
 not governed by this service. Do not mix managed and manually registered standalone
-scope routes on one window. Fluent configuration in MauiProgram, configurable
-hold bindings, richer route policies, and physical-device verification remain
-separate integration work.
+scope routes on one window. The fluent definition can be registered using ConfigureNavigation in MauiProgram.
+If controls need the router before attaching the workspace, resolve the definition
+from DI and use CreateInputRouter(owner), then pass that router to UseNavigation.
+A caller-supplied router keeps its own bindings; the registration does not silently
+rewrite its configuration. Richer route policies and physical-device verification
+remain separate integration work.
+
+```csharp
+builder.ConfigureNavigation(navigation => navigation
+    .Root(root => root.StartWith(AppPages.Player).Home(AppPages.Player).HistoryLimit(50))
+    .Capacity(64)
+    .Scope(AppScopes.Library, scope => scope.UseHistory().HistoryLimit(100))
+    .Input(input => input
+        .Bind(UiInputGesture.Escape, UiInputAction.Back)
+        .Hold(UiInputGesture.MouseBack, UiInputAction.Home, TimeSpan.FromMilliseconds(600))));
+```
+
+At window creation, workspace.UseNavigation(presenter, input) uses the registered
+root and queue defaults. CreateScope uses configured defaults unless explicit
+options are supplied. A configuration is immutable and reusable, not a shared
+navigation instance. Hardware holds may select a relative command; Escape and
+system gestures never start timers. Long-press timing uses the original binding
+captured on press; release after a consumed hold does not submit a duplicate.

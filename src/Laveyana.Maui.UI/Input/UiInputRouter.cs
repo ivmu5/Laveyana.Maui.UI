@@ -122,6 +122,7 @@ public sealed class UiInputRouter
     private readonly object _gate = new();
     private readonly List<Target> _targets = [];
     private readonly Func<UiInputGesture, UiInputAction?> _bindings;
+    private readonly Func<UiInputGesture, UiInputHoldBinding?>? _holds;
     private UiNavigationService? _service;
 
     internal void AttachService(UiNavigationService service)
@@ -142,9 +143,25 @@ public sealed class UiInputRouter
 
     /// <summary>Creates a window router with standard or app-supplied gesture bindings.</summary>
     public UiInputRouter(IUiDispatcher owner, Func<UiInputGesture, UiInputAction?>? bindings = null)
+        : this(owner, bindings, null)
+    {
+    }
+
+    internal UiInputRouter(IUiDispatcher owner, Func<UiInputGesture, UiInputAction?>? bindings,
+        Func<UiInputGesture, UiInputHoldBinding?>? holds)
     {
         Owner = owner ?? throw new ArgumentNullException(nameof(owner));
         _bindings = bindings ?? DefaultBinding;
+        _holds = holds;
+    }
+
+    internal UiInputHoldBinding? ResolveHold(UiInputGesture gesture, UiInputAction action,
+        UiInputSource source, TimeSpan fallback)
+    {
+        if (gesture is UiInputGesture.Escape or UiInputGesture.SystemBack ||
+            source is not (UiInputSource.Mouse or UiInputSource.Keyboard or UiInputSource.Control)) return null;
+        return _holds is not null ? _holds(gesture) :
+            action == UiInputAction.Back ? new UiInputHoldBinding(UiInputAction.Home, fallback) : null;
     }
 
     internal IUiDispatcher Owner { get; }
