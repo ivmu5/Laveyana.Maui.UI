@@ -129,6 +129,12 @@ public sealed partial class UiNotificationHost : IDisposable
         if (!_notificationProgressTimer.IsRunning) _notificationProgressTimer.Start();
     }
 
+    internal void RefreshProgressDemand()
+    {
+        if (!_notifications.Any(item => item.NeedsProgressAnimation)) _notificationProgressTimer?.Stop();
+        SyncFrameDemand();
+    }
+
     private void OnProgressTick(object? sender, EventArgs args)
     {
         if (PresentationPaused || ReducesMotion || _disposed) { _notificationProgressTimer?.Stop(); return; }
@@ -429,7 +435,7 @@ public sealed partial class UiNotificationHost : IDisposable
         TrimCompleted(retained: false, Style.Policy.MaximumTransient);
         TrimCompleted(retained: true, SplitFlow ? Style.Policy.MaximumRetained : Style.Policy.MaximumRetainedWithoutRail);
         if (!item.Removed) item.ScheduleExpiry();
-        SyncFrameDemand();
+        RefreshProgressDemand();
     }
 
     private void TrimCompleted(bool retained, int limit)
@@ -460,7 +466,7 @@ public sealed partial class UiNotificationHost : IDisposable
         _compactCards.Children.Remove(item.Card);
         _flightLayer?.Children.Remove(item.Card);
         RefreshNotificationLayout();
-        SyncFrameDemand();
+        RefreshProgressDemand();
     }
 
     /// <summary>Extra top inset, such as a title bar, may change while the window remains open.</summary>

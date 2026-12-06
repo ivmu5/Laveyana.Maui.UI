@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Laveyana.Maui.UI.Notifications;
 
 public sealed partial class UiNotificationHost

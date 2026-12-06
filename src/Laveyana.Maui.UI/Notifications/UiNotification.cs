@@ -461,9 +461,11 @@ public sealed class UiNotification
         _hasProgress = false;
         _targetProgress = _displayProgress = _progressFrom = 0;
         _progress.IsVisible = _percent.IsVisible = false;
-        _ringDrawing.Active = false;
-        _ringDrawing.Value = 0;
+        _ringDrawing.Active = _barDrawing.Active = false;
+        _ringDrawing.Value = _barDrawing.Value = 0;
         _ring.Invalidate();
+        RefreshMiniLabel();
+        _owner.RefreshProgressDemand();
     }
 
     internal void SettleProgress()
