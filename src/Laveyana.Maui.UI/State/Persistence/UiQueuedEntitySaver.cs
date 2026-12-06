@@ -164,6 +164,7 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBatches);
         if (UiPersistenceCallbackScope.IsActive)
             return UiResult<long>.Failure(new("persistence.reentrant", "A persistence callback cannot join shutdown."));
+        if (_store.IsClosed) return UiResult<long>.Failure(new("persistence.closed", "The entity store was closed."));
         long confirmed = 0;
         for (int batch = 0; ; batch++)
         {
@@ -174,7 +175,7 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
                     return UiResult<long>.Failure(new("persistence.unsaved", "Dirty entities have no queued snapshot. Capture and enqueue them before closing."));
                 try
                 {
-                    await _store.CloseAsync(UiEntityClosePolicy.RequireClean).ConfigureAwait(false);
+                    await _store.CloseAfterDrainAsync().ConfigureAwait(false);
                     return UiResult<long>.Success(confirmed);
                 }
                 catch (Exception failure)

@@ -354,7 +354,13 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     /// <summary>Closes with an explicit data retention decision and joins shared loaders.</summary>
     /// <exception cref="InvalidOperationException">A save is active, dirty entities remain under RequireClean,
     /// or the caller is inside a persistence or owning loader callback.</exception>
-    public ValueTask CloseAsync(UiEntityClosePolicy policy = UiEntityClosePolicy.RequireClean)
+    public ValueTask CloseAsync(UiEntityClosePolicy policy = UiEntityClosePolicy.RequireClean) =>
+        BeginClose(policy, rejectAlreadyClosed: false);
+
+    // A drain must not report success by joining an earlier explicit discard.
+    internal ValueTask CloseAfterDrainAsync() => BeginClose(UiEntityClosePolicy.RequireClean, rejectAlreadyClosed: true);
+
+    private ValueTask BeginClose(UiEntityClosePolicy policy, bool rejectAlreadyClosed)
     {
         if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
         if (UiPersistenceCallbackScope.IsActive || _loading.Value is { } flight && !flight.Finished.Task.IsCompleted)
@@ -363,7 +369,11 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         TaskCompletionSource completion;
         lock (_gate)
         {
-            if (_shutdown is not null) return new(_shutdown);
+            if (_shutdown is not null)
+            {
+                if (rejectAlreadyClosed) throw new InvalidOperationException("The entity store was already closed by another owner.");
+                return new(_shutdown);
+            }
             if (_activeSaves != 0)
                 throw new InvalidOperationException("Join active save operations before closing the entity store.");
             if (policy == UiEntityClosePolicy.RequireClean && _dirtyCount != 0)

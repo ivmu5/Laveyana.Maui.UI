@@ -59,6 +59,9 @@ public sealed class AutomaticPersistenceTests
             Assert.That(accepted.Set(model, PersistedTrack.ObservableKeys.Title, "accepted").Commit().Status,
                 Is.EqualTo(UiResultStatus.Succeeded));
             Assert.That(store.TrackedDirtyCount, Is.EqualTo(1));
+            Assert.That(store.DirtyCount, Is.EqualTo(1));
+            Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+            Assert.That(store.MarkSaved(1, ticket), Is.True);
         }
         finally { store.DisposeAsync().AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
     }

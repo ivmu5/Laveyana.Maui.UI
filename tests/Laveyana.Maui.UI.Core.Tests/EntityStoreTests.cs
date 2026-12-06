@@ -342,11 +342,20 @@ public sealed class EntityStoreTests
     [Test]
     public async Task DirtyCloseRefusesWithoutCancellingLoadsAndCanBeRetriedAfterAcknowledgement()
     {
-        var store = new EntityStore<int, Entity>();
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new EntityStore<int, Entity>(loader: async (id, token) =>
+        {
+            entered.TrySetResult(token);
+            await release.Task.WaitAsync(token);
+            return new Entity(id);
+        });
+        var load = store.GetAsync(3).AsTask();
         var original = store.Register(new Entity(1));
         var second = store.Register(new Entity(2), isDirty: false);
         try
         {
+            var loading = await entered.Task.WaitAsync(Deadline);
             Assert.That(store.DirtyCount, Is.EqualTo(1));
             long old = store.MarkDirty(1);
             long latest = store.MarkDirty(1);
@@ -355,6 +364,10 @@ public sealed class EntityStoreTests
             Assert.That(store.DirtyCount, Is.EqualTo(1));
             Assert.Throws<InvalidOperationException>(() => store.DisposeAsync());
             Assert.That(store.IsClosed, Is.False);
+            Assert.That(loading.IsCancellationRequested, Is.False);
+            Assert.That(load.IsCompleted, Is.False);
+            release.TrySetResult();
+            Assert.That((await load.WaitAsync(Deadline))?.EntityKey, Is.EqualTo(3));
             Assert.That(store.TryGet(1, out var retained), Is.True);
             Assert.That(retained, Is.SameAs(original));
             Assert.That(store.TryGet(2, out var clean), Is.True);
@@ -367,7 +380,7 @@ public sealed class EntityStoreTests
             Assert.That(store.IsClosed, Is.True);
             Assert.That(store.RegistryCount, Is.Zero);
         }
-        finally { await store.CloseAsync(UiEntityClosePolicy.Discard); }
+        finally { release.TrySetResult(); await store.CloseAsync(UiEntityClosePolicy.Discard); }
     }
 
     [Test]
@@ -383,6 +396,30 @@ public sealed class EntityStoreTests
         Assert.That(ram.DirtyCount, Is.EqualTo(1));
         await ram.DisposeAsync();
         Assert.That(ram.IsClosed, Is.True);
+    }
+
+    [Test]
+    public async Task ShutdownCancellationCallbackCannotJoinItsOwnStore()
+    {
+        EntityStore<int, Entity> store = null!;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int rejected = 0;
+        store = new EntityStore<int, Entity>(loader: async (id, token) =>
+        {
+            using var registration = token.Register(() =>
+            {
+                try { store.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+                catch (InvalidOperationException) { Interlocked.Increment(ref rejected); }
+            });
+            ready.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return new Entity(id);
+        });
+        var load = store.GetAsync(1).AsTask();
+        await ready.Task.WaitAsync(Deadline);
+        await store.DisposeAsync().AsTask().WaitAsync(Deadline);
+        Assert.CatchAsync<OperationCanceledException>(async () => await load.WaitAsync(Deadline));
+        Assert.That(rejected, Is.EqualTo(1));
     }
 
     private static EntityStore<int, Entity> Restorable(UiEntityStoreOptions options, TimeProvider? clock = null) =>

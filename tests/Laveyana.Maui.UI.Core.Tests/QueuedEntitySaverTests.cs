@@ -233,6 +233,34 @@ public sealed class QueuedEntitySaverTests
         finally { await store.CloseAsync(UiEntityClosePolicy.Discard); }
     }
 
+    [Test]
+    public async Task SavedObserverCannotReenterFlushAndDiscardCannotBeReportedAsSuccessfulDrain()
+    {
+        var store = new EntityStore<int, Record>();
+        try
+        {
+            store.Register(new Record(1));
+            var provider = new MemoryProvider();
+            var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+            Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+            Assert.That(saver.TryEnqueue(new(1, 1, ticket, "value")), Is.True);
+            string? nestedError = null;
+            saver.Saved += (_, _) =>
+            {
+                nestedError = saver.FlushAsync().GetAwaiter().GetResult().Error?.Code;
+                Assert.Throws<InvalidOperationException>(() => store.DisposeAsync());
+            };
+            var saved = await saver.FlushAsync();
+            Assert.That(saved.Value.ObserverFailures, Is.Empty);
+            Assert.That(nestedError, Is.EqualTo("persistence.reentrant"));
+            Assert.That(store.DirtyCount, Is.Zero);
+            store.Register(new Record(2));
+            await store.CloseAsync(UiEntityClosePolicy.Discard);
+            Assert.That((await saver.FlushAndCloseAsync()).Error?.Code, Is.EqualTo("persistence.closed"));
+        }
+        finally { await store.CloseAsync(UiEntityClosePolicy.Discard); }
+    }
+
     private static UiResult<IReadOnlyList<UiEntitySaveAck<int>>> Acknowledge(IReadOnlyList<UiEntitySaveAck<int>> items) =>
         UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Success(items);
 

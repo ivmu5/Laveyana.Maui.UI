@@ -35,6 +35,8 @@ batches; cancellation, provider rejection, zero progress or batch limit do not
 rollback acknowledgements and do not discard remaining tickets. Final accepted
 shutdown is not cancellable. A failure during loader cleanup can occur after
 shutdown is accepted; inspect IsClosed and do not assume the store reopened.
+A drain will not report success for a store already closed by another caller,
+including an explicit Discard. Ordinary CloseAsync/DisposeAsync remain idempotent.
 
 ActiveSaveCount includes queued flush callers and provider/selector/observer
 execution. Callbacks cannot join flush, auto-save, drain or store shutdown,
