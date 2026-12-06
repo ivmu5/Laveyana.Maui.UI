@@ -144,6 +144,55 @@ public sealed class WorkspaceWindowTests
     }
 
     [Test]
+    public async Task EmbeddedWorkspacePreservesShellAndBorrowedContentAcrossResizeAndShutdown()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        await using var scope = application.CreateChild(UiScopeKind.Window);
+        var host = new ContentView();
+        var backdrop = new Label { Text = "shell" };
+        var shell = new Grid { Children = { backdrop, host } };
+        var page = new ContentPage { Content = shell };
+        var window = new Window(page);
+        var editor = new Label { Text = "retained" };
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => editor, ownsView: false)
+            .Fallback("main", profile => profile.Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition).AttachOwnedIn(window, scope, host, new InlineDispatcher());
+        Assert.That(page.Content, Is.SameAs(shell));
+        Assert.That(host.Content, Is.SameAs(workspace.Root));
+        Assert.That(workspace.Context.Scope, Is.SameAs(scope));
+        Assert.That(workspace.Resize(Viewport(800, 600)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.Resize(Viewport(400, 800)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.FindView(Editor), Is.SameAs(editor));
+        await workspace.DisposeAsync();
+        Assert.That(scope.Stopping.IsCancellationRequested, Is.True);
+        Assert.That(host.Content, Is.Null);
+        Assert.That(page.Content, Is.SameAs(shell));
+        Assert.That(shell.Children, Does.Contain(backdrop));
+        Assert.That(editor.Parent, Is.Null);
+    }
+
+    [Test]
+    public async Task EmbeddedWorkspaceRejectsForeignAndOccupiedHostsBeforeScopeTransfer()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        await using var scope = application.CreateChild(UiScopeKind.Window);
+        var host = new ContentView { Content = new Label() };
+        var page = new ContentPage { Content = host };
+        var window = new Window(page);
+        var factory = new UiWorkspaceFactory(new UiWorkspaceBuilder().View(Editor, _ => new Label())
+            .Fallback("main", profile => profile.Place(new(Editor))).Build());
+        var dispatcher = new InlineDispatcher();
+        Assert.Throws<ArgumentException>(() => factory.AttachOwnedIn(window, scope, host, dispatcher));
+        Assert.Throws<ArgumentException>(() => factory.AttachOwnedIn(window, scope, new ContentView(), dispatcher));
+        Assert.That(scope.Stopping.IsCancellationRequested, Is.False);
+        host.Content = null;
+        await using var workspace = factory.AttachOwnedIn(window, scope, host, dispatcher);
+        Assert.That(host.Content, Is.SameAs(workspace.Root));
+    }
+
+    [Test]
     public async Task ResizingReparentsExistingViewsAndPageOverridesReserveOrCollapse()
     {
         int editorCreations = 0;
