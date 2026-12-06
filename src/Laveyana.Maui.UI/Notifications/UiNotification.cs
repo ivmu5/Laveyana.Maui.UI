@@ -153,7 +153,6 @@ public sealed class UiNotification
     {
         button.MinimumHeightRequest = 30;
         button.Padding = new Thickness(6, 3);
-        button.FontSize = 12;
     }
 
     internal void SetCorner(UiNotificationCorner position)

@@ -6,6 +6,7 @@ using Laveyana.Maui.UI.Input;
 using Laveyana.Maui.UI.Navigation;
 using Laveyana.Maui.UI.Notifications;
 using Laveyana.Maui.UI.Overlays;
+using Laveyana.Maui.UI.Themes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Devices;
 using Microsoft.Maui.Dispatching;
@@ -73,6 +74,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private Grid? _notificationSurface;
     private UiAnimationCoordinator? _animations;
     private IUiPageVisualActivity? _notificationFrames;
+    private UiThemeManager? _theme;
     private TaskCompletionSource? _renderEnded;
     private bool _rendering;
     private volatile bool _closing;
@@ -98,6 +100,20 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     /// <summary>Gets the last automatic layout or window shutdown error, when present.</summary>
     public UiError? LastError { get; private set; }
+
+    /// <summary>Applies a theme to this workspace, including its menus and notifications.</summary>
+    public UiThemeManager UseTheme(UiThemeSettings? settings = null)
+    {
+        VerifyAccess();
+        if (_theme is { } existing)
+        {
+            if (settings is not null) existing.Apply(settings);
+            return existing;
+        }
+        var theme = new UiThemeManager(settings ?? Context.Services.GetService<UiThemeManager>()?.Settings);
+        theme.AttachScope(Root, systemThemeSource: Context.Window.Parent as Application);
+        return _theme = theme;
+    }
 
     /// <summary>Enables a shared frame source for this workspace. The default uses the window dispatcher timer.</summary>
     public UiAnimationCoordinator UseAnimations(Func<Action<double>, IDisposable>? startFrames = null, UiMotionSettings? settings = null)
@@ -364,6 +380,8 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         _notificationFrames = null;
         _animations?.Dispose();
         _animations = null;
+        _theme?.Dispose();
+        _theme = null;
         _layout.Clear();
         if (ReferenceEquals(_page.Content, Root)) _page.Content = null;
         CurrentLayout = null;

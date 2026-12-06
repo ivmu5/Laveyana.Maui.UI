@@ -91,7 +91,7 @@ public partial class App : Application
 }
 ```
 
-The [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) factories return ordinary MAUI views. Use them with other views or your own controls; apply [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) explicitly when role-based text styling is needed.
+Call `workspace.UseTheme(settings)` to scope colors and typography to one window. `FontFamily` can name a registered MAUI font and `TextScale` adjusts design sizes alongside the system's font scaling. Menus and notifications share the window's resources. The [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) factories return MAUI views. `Ui.Text(title, UiTextRole.SectionTitle)` follows the theme size for its role. Apply [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) directly when configuring roles on custom views.
 
 ```csharp
 using Laveyana.Maui.UI.Controls;
@@ -499,6 +499,8 @@ sealed record DocumentRow(string Title);
 ```
 
 Use `SetItems` to replace the model snapshot and `Refresh` after mutating existing model properties. Provide the optional `release` callback to detach old model subscriptions before reuse. A binding callback must also be safe to repeat for the same model.
+
+Set `ScrollAnchorKey` to keep the top visible item and its offset when inserting or reordering rows. `UiSwipeActions.Wrap` gives a row leading and trailing actions using MAUI's swipe view. Pass the same actions to `ShowMenu` for access by keyboard or pointer.
 
 <details>
 <summary>Virtualization contract</summary>
