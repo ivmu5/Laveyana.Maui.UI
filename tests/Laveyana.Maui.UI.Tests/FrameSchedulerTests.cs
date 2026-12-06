@@ -34,16 +34,18 @@ public sealed class FrameSchedulerTests
         var source = new Source();
         using var scheduler = new UiFrameScheduler(source.Start);
         IDisposable? first = null, second = null, replacement = null;
-        int called = 0;
+        int called = 0, removedCalls = 0;
         first = scheduler.Subscribe(_ =>
         {
             first!.Dispose();
             second!.Dispose();
             replacement = scheduler.Subscribe(_ => called++);
         });
-        second = scheduler.Subscribe(_ => Assert.Fail("Removed listener ran."));
+        second = scheduler.Subscribe(_ => removedCalls++);
         source.Tick(1);
         Assert.That(called, Is.Zero);
+        Assert.That(removedCalls, Is.Zero);
+        Assert.That(scheduler.FailedCallbacks, Is.Zero);
         source.Tick(1.01);
         Assert.That(called, Is.EqualTo(1));
         Assert.That((source.Started, source.Stopped), Is.EqualTo((1, 0)));
@@ -63,10 +65,13 @@ public sealed class FrameSchedulerTests
     {
         var source = new Source();
         using var scheduler = new UiFrameScheduler(source.Start);
+        int removedCalls = 0;
         using var first = scheduler.Subscribe(_ => scheduler.Dispose());
-        using var second = scheduler.Subscribe(_ => Assert.Fail("Disposed listener ran."));
+        using var second = scheduler.Subscribe(_ => removedCalls++);
         source.Tick(1);
         source.Tick(2);
+        Assert.That(removedCalls, Is.Zero);
+        Assert.That(scheduler.FailedCallbacks, Is.Zero);
         Assert.That(source.Stopped, Is.EqualTo(1));
         Assert.Throws<ObjectDisposedException>(() => scheduler.Subscribe(_ => { }));
     }

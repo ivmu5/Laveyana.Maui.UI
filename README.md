@@ -448,7 +448,7 @@ workspaceBuilder.View(UiWorkspaceSlots.Header, _ => new UiNavigationBar(input));
 
 Place `UiBackButton`, `UiForwardButton`, `UiHomeButton`, or `UiNavigationBar` in a header slot or any MAUI layout. The same router accepts `Refresh` and `Cancel` from app commands. Supply a gesture resolver to remap a binding or return `null` to leave it to the native control.
 
-On Windows, call `UiWindowsInputAdapter.Attach(window, input)` after the WinUI content is available. The adapter handles XBUTTON1/2, Alt+Left/Right, and Escape. If using `UiWindowsChrome`, set `UiChromeOptions.InputRouter` to the same router so Escape reaches the fullscreen action at the workspace layer.
+On Windows, call `UiWindowsInputAdapter.Attach(window, input)` after the WinUI content is available. The adapter handles XBUTTON1/2, Alt+Left/Right, and Escape. If using `UiWindowsChrome`, set `UiChromeOptions.InputRouter` to the same router so physical Escape exits fullscreen after modal and overlay handling, before page history. Explicit Cancel retains the workspace-layer fullscreen action.
 
 On Android, create `UiAndroidInputAdapter` after the activity initializes and dispose it in `OnDestroy`. It connects to AndroidX system Back. Forward events from `DispatchKeyEvent` and `DispatchGenericMotionEvent` to `ProcessKey` and `ProcessGenericMotion` and defer to the base implementation when they return `false`. Call `CancelPendingPresses` when `OnWindowFocusChanged` reports focus loss. Android decides which system Back events reach the activity when the IME is open. The router also dismisses a visible IME at its Focus layer when the event reaches it.
 

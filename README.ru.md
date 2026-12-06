@@ -448,7 +448,7 @@ workspaceBuilder.View(UiWorkspaceSlots.Header, _ => new UiNavigationBar(input));
 
 Размещайте `UiBackButton`, `UiForwardButton`, `UiHomeButton` и `UiNavigationBar` в слоте заголовка или в любой раскладке MAUI. Действия `Refresh` и `Cancel` доступны через тот же маршрутизатор. Своя функция сопоставления позволяет переназначить клавишу или вернуть `null` и передать ввод нативному элементу.
 
-На Windows вызовите `UiWindowsInputAdapter.Attach(window, input)` после появления нативного содержимого WinUI. Адаптер обрабатывает XBUTTON1/2, Alt+Left/Right и Escape. При использовании `UiWindowsChrome` передайте тот же маршрутизатор в `UiChromeOptions.InputRouter`. Выход из полноэкранного режима тогда обрабатывается в слое Workspace.
+На Windows вызовите `UiWindowsInputAdapter.Attach(window, input)` после появления нативного содержимого WinUI. Адаптер обрабатывает XBUTTON1/2, Alt+Left/Right и Escape. При использовании `UiWindowsChrome` передайте тот же маршрутизатор в `UiChromeOptions.InputRouter`. Физический Escape тогда завершает полноэкранный режим после модальных окон и оверлеев, но до истории страниц. Явная команда Cancel сохраняет обработку в слое Workspace.
 
 На Android создайте `UiAndroidInputAdapter` после инициализации Activity и освободите его в `OnDestroy`. Адаптер получает системный Back через AndroidX. Передавайте события `DispatchKeyEvent` и `DispatchGenericMotionEvent` в `ProcessKey` и `ProcessGenericMotion`, вызывая базовый метод при `false`. При потере фокуса в `OnWindowFocusChanged` вызовите `CancelPendingPresses`. Android управляет системным Back при открытой IME. Если событие доходит до маршрутизатора, слой Focus также умеет скрывать активную IME.
 
