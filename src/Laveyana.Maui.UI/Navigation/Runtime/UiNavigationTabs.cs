@@ -49,9 +49,13 @@ public sealed class UiNavigationTabs : IAsyncDisposable
         return _selection.NavigateAsync(address, cancellationToken: cancellationToken);
     }
 
+    /// <summary>Requests non-joining shutdown of the selection and all tab scopes.</summary>
+    public void RequestStop() => _selection.RequestStop();
+
     /// <summary>Closes the selection presenter and all tab scopes.</summary>
     public async ValueTask DisposeAsync()
     {
+        UiNavigationScope.VerifyExternalJoin();
         try { await _selection.DisposeAsync().ConfigureAwait(false); }
         finally { lock (_gate) _tabs.Clear(); }
     }
