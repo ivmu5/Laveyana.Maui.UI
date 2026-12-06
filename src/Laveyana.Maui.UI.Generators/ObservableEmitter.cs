@@ -38,6 +38,10 @@ internal static class ObservableEmitter
             {
                 source.Line($"{property.Accessibility} partial {property.TypeName} @{property.Name} => __LaveyanaRead(ObservableKeys.@{property.Name});");
             }
+            else if (property.InitializesCollection)
+            {
+                source.Line($"{property.Accessibility} partial {property.TypeName} @{property.Name} => field ??= new();");
+            }
         }
 
         source.Close();

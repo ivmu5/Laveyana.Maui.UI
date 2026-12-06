@@ -25,7 +25,7 @@ public sealed class ComputedAttribute : Attribute
     public IReadOnlyList<string> Dependencies { get; }
 }
 
-/// <summary>Identifies a readable collection property in generated state metadata.</summary>
+/// <summary>Describes a collection in generated metadata and can initialize a get-only partial observable collection.</summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class ObservableCollectionAttribute : Attribute;
 
