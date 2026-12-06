@@ -1,3 +1,5 @@
+using Laveyana.Maui.UI.Core;
+
 namespace Laveyana.Maui.UI.Overlays;
 
 /// <summary>Controls placement, dismissal, and focus for a workspace overlay.</summary>
@@ -41,6 +43,8 @@ public enum UiOverlayCloseReason
     ParentClosed,
     /// <summary>The window lost its visual tree or closed.</summary>
     WindowClosed,
+    /// <summary>Opening or updating the overlay failed.</summary>
+    Faulted,
 }
 
 /// <summary>Controls an open overlay and reports its eventual dismissal.</summary>
@@ -51,17 +55,22 @@ public sealed class UiOverlaySession
 
     internal UiOverlaySession(UiOverlayHost host) => _host = host;
 
-    /// <summary>Completes once the overlay has been dismissed and its visual tree detached.</summary>
+    /// <summary>Completes after logical dismissal and all cleanup attempts. Check CloseError for cleanup failure.</summary>
     public Task<UiOverlayCloseReason> Completion => _completion.Task;
+
+    /// <summary>Gets a close diagnostic, if any cleanup step failed. Read after Completion.</summary>
+    public UiError? CloseError { get; private set; }
 
     /// <summary>Closes this overlay and any overlays opened above it on the owning UI thread.</summary>
     public bool Close() => Close(UiOverlayCloseReason.Programmatic);
 
     internal bool Close(UiOverlayCloseReason reason) => _host?.Close(this, reason) ?? false;
 
-    internal void Complete(UiOverlayCloseReason reason)
+    internal void Complete(UiOverlayCloseReason reason, UiError? error = null)
     {
+        if (_host is null) return;
+        CloseError = error;
         _host = null;
-        _completion.SetResult(reason);
+        _completion.TrySetResult(reason);
     }
 }

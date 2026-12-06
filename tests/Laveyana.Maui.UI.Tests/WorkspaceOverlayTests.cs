@@ -180,6 +180,160 @@ public sealed class WorkspaceOverlayTests
         Assert.That(UiOverlayPlacement.AnchorBounds(anchor, root, viewport), Is.EqualTo(new Rect(40, 30, 40, 60)));
     }
 
+    [Test]
+    public async Task AppearanceFailureDoesNotSkipNestedCleanupOrModalRestoration()
+    {
+        var root = new Grid();
+        var router = new UiInputRouter(new ImmediateDispatcher());
+        bool modal = false;
+        int stops = 0;
+        var host = new UiOverlayHost(root, router.Owner, router, value => modal = value, _ => false,
+            (_, shown) => { if (!shown && ++stops == 1) throw new InvalidOperationException("animation failed"); });
+        root.Children.Add(host.OverlayLayer);
+        root.Children.Add(host.ModalLayer);
+        var parentView = new Button();
+        var childView = new Label();
+        var parent = host.Show(parentView, new() { IsModal = true });
+        var child = host.Show(childView, new() { Anchor = parentView, DismissOnOutsideTap = true });
+        Assert.That(modal, Is.True);
+        Assert.That(parent.Close(), Is.True);
+        Assert.That(await parent.Completion, Is.EqualTo(UiOverlayCloseReason.Programmatic));
+        Assert.That(await child.Completion, Is.EqualTo(UiOverlayCloseReason.ParentClosed));
+        Assert.That(parent.CloseError?.Code, Is.EqualTo("overlay.close"));
+        Assert.That(child.CloseError?.Code, Is.EqualTo("overlay.close"));
+        Assert.That(stops, Is.EqualTo(2));
+        Assert.That(modal, Is.False);
+        Assert.That(host.OpenCount, Is.Zero);
+        Assert.That(host.IsFaulted, Is.False);
+        Assert.That(host.ModalLayer.Children, Is.Empty);
+        Assert.That(parentView.Parent, Is.Null);
+        Assert.That(childView.Parent, Is.Null);
+        Assert.That(parent.Close(), Is.False);
+        var next = host.Show(new Label());
+        Assert.That(next.Close(), Is.True);
+        Assert.That(next.CloseError, Is.Null);
+        host.Dispose();
+    }
+
+    [Test]
+    public async Task BackFailureDoesNotFallThroughAndRemainingModalIsReactivated()
+    {
+        var root = new Grid();
+        var router = new UiInputRouter(new ImmediateDispatcher());
+        bool fail = true, modal = false;
+        int navigation = 0;
+        using var fallback = router.Register(UiInputLayer.Workspace, (_, _) =>
+        {
+            navigation++;
+            return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Handled));
+        });
+        var host = new UiOverlayHost(root, router.Owner, router, value => modal = value, _ => false,
+            (_, shown) => { if (!shown && fail) { fail = false; throw new InvalidOperationException("appearance failed"); } });
+        root.Children.Add(host.OverlayLayer);
+        root.Children.Add(host.ModalLayer);
+        var parent = host.Show(new Button(), new() { IsModal = true });
+        var frame = host.ModalLayer.Children.OfType<Grid>().Single();
+        var child = host.Show(new Label());
+        Assert.That(frame.IsEnabled, Is.False);
+        var result = await router.RouteAsync(new(UiInputAction.Back));
+        Assert.That(result.Status, Is.EqualTo(UiInputStatus.Failed));
+        Assert.That(result.Error?.Code, Is.EqualTo("overlay.close"));
+        Assert.That(await child.Completion, Is.EqualTo(UiOverlayCloseReason.Back));
+        Assert.That(parent.Completion.IsCompleted, Is.False);
+        Assert.That(frame.IsEnabled, Is.True);
+        Assert.That(frame.InputTransparent, Is.False);
+        Assert.That(modal, Is.True);
+        Assert.That(navigation, Is.Zero);
+        Assert.That((await router.RouteAsync(new(UiInputAction.Back))).Status, Is.EqualTo(UiInputStatus.Handled));
+        Assert.That(modal, Is.False);
+        host.Dispose();
+    }
+
+    [Test]
+    public async Task FailedModalRestorationFaultsHostAndShutdownRetriesTheModalState()
+    {
+        var root = new Grid();
+        var router = new UiInputRouter(new ImmediateDispatcher());
+        bool fail = true, modal = false;
+        var host = new UiOverlayHost(root, router.Owner, router, value =>
+        {
+            if (!value && fail) { fail = false; throw new InvalidOperationException("modal restoration failed"); }
+            modal = value;
+        }, _ => false, (_, _) => { });
+        root.Children.Add(host.OverlayLayer);
+        root.Children.Add(host.ModalLayer);
+        var session = host.Show(new Label(), new() { IsModal = true });
+        Assert.That(session.Close(), Is.True);
+        Assert.That(await session.Completion, Is.EqualTo(UiOverlayCloseReason.Programmatic));
+        Assert.That(session.CloseError, Is.Not.Null);
+        Assert.That(host.IsFaulted, Is.True);
+        Assert.That(host.ModalLayer.Children, Is.Empty);
+        Assert.That((await router.RouteAsync(new(UiInputAction.Back))).Status, Is.EqualTo(UiInputStatus.Failed));
+        Assert.Throws<InvalidOperationException>(() => host.Show(new Label()));
+        host.Dispose();
+        Assert.That(modal, Is.False);
+        Assert.That((await router.RouteAsync(new(UiInputAction.Back))).Status, Is.EqualTo(UiInputStatus.NotHandled));
+    }
+
+    [Test]
+    public async Task MenuActionFailureIsReportedAfterDismissalAndDoesNotRunTwice()
+    {
+        var anchor = new Button();
+        var dispatcher = new ImmediateDispatcher();
+        await using var services = new ServiceCollection().AddLaveyanaUiCore().BuildServiceProvider();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        await using var workspace = new UiWorkspaceFactory(Build(anchor)).Attach(new Window(new ContentPage()), application, dispatcher);
+        Assert.That(workspace.Resize(Viewport(900, 600)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        var host = workspace.UseOverlays(new(dispatcher));
+        int calls = 0;
+        var session = host.ShowMenu(anchor, [new("Throw", () => { calls++; throw new InvalidOperationException("action failed"); })]);
+        var frame = host.OverlayLayer.Children.OfType<Grid>().Single();
+        var border = (Border)frame.Children[0];
+        var selected = (IButton)((VerticalStackLayout)((ScrollView)border.Content!).Content).Children[0];
+        Assert.DoesNotThrow(() => selected.Clicked());
+        selected.Clicked();
+        Assert.That(await session.Completion, Is.EqualTo(UiOverlayCloseReason.Action));
+        Assert.That(session.CloseError, Is.Null);
+        Assert.That(host.LastError?.Code, Is.EqualTo("overlay.action"));
+        Assert.That(calls, Is.EqualTo(1));
+        Assert.That(host.OpenCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task PlacementDispatchFailureDoesNotEscapeAnchorNotificationAndCanRetry()
+    {
+        var root = new Grid();
+        var anchor = new Button();
+        root.Children.Add(anchor);
+        var dispatcher = new FailingDispatcher();
+        var router = new UiInputRouter(dispatcher);
+        var host = new UiOverlayHost(root, dispatcher, router, _ => { }, _ => false, (_, _) => { });
+        root.Children.Add(host.OverlayLayer);
+        root.Children.Add(host.ModalLayer);
+        var session = host.Show(new Label(), new() { Anchor = anchor });
+        dispatcher.Fail = true;
+        Assert.DoesNotThrow(() => anchor.IsVisible = false);
+        Assert.That(host.LastError?.Code, Is.EqualTo("overlay.dispatch"));
+        Assert.That(session.Completion.IsCompleted, Is.False);
+        dispatcher.Fail = false;
+        anchor.IsVisible = true;
+        anchor.IsVisible = false;
+        Assert.That(await session.Completion, Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
+        host.Dispose();
+    }
+
+    private sealed class FailingDispatcher : IUiDispatcher
+    {
+        internal bool Fail;
+        public bool IsDispatchRequired => false;
+        public bool TryDispatch(Action callback)
+        {
+            if (Fail) throw new InvalidOperationException("dispatcher failed");
+            callback();
+            return true;
+        }
+    }
+
     private static UiWorkspaceDefinition Build(View content) => new UiWorkspaceBuilder()
         .View(UiWorkspaceSlots.Content, _ => content).FiveZoneFallback("five").Build();
 

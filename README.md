@@ -351,6 +351,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Workspace ownership and shutdown (R03)](docs/v1-workspace-shutdown.md) defines factory ownership and failure-isolated teardown.
 
+[Overlay reliability (R04)](docs/v1-overlay-reliability.md) documents failure-isolated dismissal, focus and modal recovery.
+
 [State and collections performance (S05)](docs/v1-state-collections-performance.md) describes the incremental projection path, commit allocation reductions and rollback semantics.
 
 [Page-owned workspace sections and lifecycle (S06)](docs/v1-workspace-lifecycle.md) documents adaptive page sections, visibility-aware activities and retention dependencies.

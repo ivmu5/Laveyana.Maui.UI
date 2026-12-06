@@ -11,6 +11,7 @@ internal sealed class WorkspaceApplier
     private Dictionary<UiWorkspaceSlot, Destination> _active = [];
     private Dictionary<Grid, WorkspaceGrid> _grids = [];
     private bool _hostedModal;
+    private bool _modalInputFault;
     private bool _faulted;
 
     internal WorkspaceApplier()
@@ -38,9 +39,10 @@ internal sealed class WorkspaceApplier
 
     internal void SetHostedModal(bool active)
     {
-        if (active == _hostedModal) return;
+        if (active == _hostedModal && !_modalInputFault) return;
         _hostedModal = active;
-        ApplyLayerInput(_active.Values);
+        try { ApplyLayerInput(_active.Values); _modalInputFault = false; }
+        catch { _modalInputFault = true; throw; }
     }
 
     internal bool IsInModalLayer(VisualElement view)
@@ -287,15 +289,22 @@ internal sealed class WorkspaceApplier
         var occupied = placements.Where(static item => item.Placement.Presentation != UiWorkspacePresentation.Hidden &&
             item.Item.View.IsVisible).Select(static item => item.Placement.Layer).ToHashSet();
         bool modal = occupied.Contains(UiWorkspaceLayer.Modal);
+        var failures = new List<Exception>();
         foreach (var (layer, grid) in _layers)
         {
             bool lower = _hostedModal || modal && layer != UiWorkspaceLayer.Modal;
             bool blocked = lower || layer is UiWorkspaceLayer.Background or UiWorkspaceLayer.Underlay;
-            grid.CascadeInputTransparent = blocked;
-            grid.InputTransparent = blocked || !occupied.Contains(layer) || layer == UiWorkspaceLayer.Overlay;
-            grid.IsEnabled = !lower;
+            Attempt(failures, () => grid.CascadeInputTransparent = blocked);
+            Attempt(failures, () => grid.InputTransparent = blocked || !occupied.Contains(layer) || layer == UiWorkspaceLayer.Overlay);
+            Attempt(failures, () => grid.IsEnabled = !lower);
         }
-        foreach (var surface in _floatingBelowModal) ApplySurfaceInput(surface, modal || _hostedModal);
+        foreach (var surface in _floatingBelowModal)
+        {
+            Attempt(failures, () => surface.InputTransparent = true);
+            Attempt(failures, () => surface.CascadeInputTransparent = modal || _hostedModal);
+            Attempt(failures, () => surface.IsEnabled = !(modal || _hostedModal));
+        }
+        if (failures.Count != 0) throw new AggregateException(failures).Flatten();
     }
 
     private static bool IsPlanModal(IEnumerable<Destination> placements) =>
