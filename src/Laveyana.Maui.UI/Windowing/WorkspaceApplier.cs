@@ -51,7 +51,7 @@ internal sealed class WorkspaceApplier
     internal TView? Find<TView>(UiWorkspaceSlot<TView> slot) where TView : View =>
         _views.TryGetValue(slot, out var item) ? (TView)item.View : null;
 
-    internal void Apply(WorkspacePlan plan, Func<UiWorkspaceSlot, View> create, Action finish)
+    internal void Apply(WorkspacePlan plan, Func<UiWorkspaceSlot, View> create, Action finish, Action<VisualElement, bool>? appearance = null)
     {
         var next = new Dictionary<UiWorkspaceSlot, Destination>();
         var newViews = new Dictionary<UiWorkspaceSlot, SlotView>();
@@ -139,8 +139,18 @@ internal sealed class WorkspaceApplier
         }
 
         foreach (var (slot, view) in newViews) _views.Add(slot, view);
+        var previousPlan = _active;
         _active = next;
         _grids = grids;
+        if (appearance is null || previousPlan.Count == 0) return;
+        foreach (var slot in changed)
+        {
+            previousPlan.TryGetValue(slot, out var previous);
+            next.TryGetValue(slot, out var destination);
+            bool wasShown = previous is not null && previous.Placement.Presentation != UiWorkspacePresentation.Hidden;
+            bool shown = destination is not null && destination.Placement.Presentation != UiWorkspacePresentation.Hidden;
+            if (shown != wasShown) appearance((destination ?? previous)!.Item.Frame, shown);
+        }
     }
 
     internal void Clear()
@@ -210,7 +220,8 @@ internal sealed class WorkspaceApplier
             Grid.SetRowSpan(Frame, placement.RowSpan);
             Grid.SetColumnSpan(Frame, placement.ColumnSpan);
             bool hidden = placement.Presentation == UiWorkspacePresentation.Hidden;
-            Frame.Opacity = hidden ? 0 : 1;
+            if (hidden) Frame.Opacity = 0;
+            else if (Frame.Opacity == 0) Frame.Opacity = 1;
             Frame.InputTransparent = hidden || placement.InputTransparent;
             Frame.HorizontalOptions = placement.HorizontalAlignment ?? LayoutOptions.Fill;
         }

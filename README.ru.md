@@ -559,7 +559,23 @@ job.Update("Processing documents", progress: 0.45);
 job.Complete("Import", "Completed", retain: true);
 ```
 
-Используйте `UiAnimator` для конечных анимаций прозрачности, перемещения и произвольных анимаций либо `UiFrameScheduler` для компонентов, управляемых кадровыми событиями. Каждый подписчик имеет собственное ограничение частоты и использует общий источник планировщика.
+### Анимации рабочей области
+
+Настройте `workspace.UseAnimations()` перед созданием хоста уведомлений, чтобы уведомления, оверлеи, переходы и отображаемые компоненты использовали общий источник кадров. Для отдельных компонентов задайте лимит FPS через `TrackFrames`. Когда задан и лимит окна, действует меньший из двух. Источник останавливается, когда окно скрыто или последний подписчик приостановлен.
+
+```csharp
+using Laveyana.Maui.UI.Animation;
+using Laveyana.Maui.UI.Windows.Display;
+
+var animation = workspace.UseAnimations(UiWindowsFrameLoop.Start,
+    new() { FrameRate = UiFrameRate.Fps120 });
+animation.SetReducedMotion(!UiWindowsFrameLoop.SystemAnimationsEnabled);
+page.TrackVisual(animation.TrackFrames(DrawSpectrum, framesPerSecond: 60, visible: false));
+```
+
+Для кадровых событий платформы доступны `UiWindowsFrameLoop.Start` и `UiAndroidFrameLoop.Start`. По умолчанию используется таймер диспетчера окна. Вызывайте `SetReducedMotion` при изменении настройки. Декоративные анимации сразу переходят в конечное состояние, а компоненты могут продолжить обновляться, пока видимы. Новый вызов `AnimateAsync` для того же элемента и канала заменяет текущую анимацию.
+
+`UiAnimator` подходит для самостоятельных анимаций прозрачности и перемещения. Ограничения FPS задают частоту кадровых вызовов. Фактическая частота зависит от дисплея и нагрузки.
 
 <details>
 <summary>Общий кадровый источник Android</summary>

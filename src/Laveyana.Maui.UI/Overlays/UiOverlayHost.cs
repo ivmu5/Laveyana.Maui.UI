@@ -15,14 +15,17 @@ public sealed class UiOverlayHost
     private readonly IUiDispatcher _owner;
     private readonly Action<bool> _setModal;
     private readonly Func<VisualElement, bool> _inWorkspaceModal;
+    private readonly Action<VisualElement, bool> _setAppearance;
     private readonly IDisposable _modalInput, _overlayInput;
     private readonly List<Entry> _entries = [];
     private readonly HashSet<VisualElement> _anchorPath = [];
     private bool _changing, _placementSuspended, _placementQueued, _anchorPathsChanged, _disposed;
 
-    internal UiOverlayHost(Grid root, IUiDispatcher owner, UiInputRouter router, Action<bool> setModal, Func<VisualElement, bool> inWorkspaceModal)
+    internal UiOverlayHost(Grid root, IUiDispatcher owner, UiInputRouter router, Action<bool> setModal,
+        Func<VisualElement, bool> inWorkspaceModal, Action<VisualElement, bool> setAppearance)
     {
-        (_root, _owner, Router, _setModal, _inWorkspaceModal) = (root, owner, router, setModal, inWorkspaceModal);
+        (_root, _owner, Router, _setModal, _inWorkspaceModal, _setAppearance) =
+            (root, owner, router, setModal, inWorkspaceModal, setAppearance);
         _modalInput = router.Register(UiInputLayer.Modal, (input, _) => Route(input, modal: true));
         _overlayInput = router.Register(UiInputLayer.Overlay, (input, _) => Route(input, modal: false));
         _root.SizeChanged += OnGeometryChanged;
@@ -82,6 +85,7 @@ public sealed class UiOverlayHost
             _changing = false;
             _anchorPathsChanged = true;
             RefreshPlacement();
+            if (!session.Completion.IsCompleted) _setAppearance(entry.Frame, true);
             return session;
         }
         catch
@@ -171,6 +175,7 @@ public sealed class UiOverlayHost
             for (int i = closed.Count - 1; i >= 0; i--)
             {
                 var entry = closed[i];
+                _setAppearance(entry.Frame, false);
                 entry.Frame.Loaded -= OnFrameLoaded;
                 entry.Frame.SizeChanged -= OnGeometryChanged;
                 entry.Content.MeasureInvalidated -= OnGeometryChanged;
@@ -303,7 +308,7 @@ public sealed class UiOverlayHost
     {
         if (args.PropertyName is nameof(VisualElement.Width) or nameof(VisualElement.Height) or nameof(VisualElement.X) or
             nameof(VisualElement.Y) or nameof(VisualElement.TranslationX) or nameof(VisualElement.TranslationY) or
-            nameof(VisualElement.Opacity) or nameof(VisualElement.IsVisible))
+            nameof(VisualElement.IsVisible) || args.PropertyName == nameof(VisualElement.Opacity) && sender is VisualElement { Opacity: <= 0 })
             QueuePlacement();
     }
 

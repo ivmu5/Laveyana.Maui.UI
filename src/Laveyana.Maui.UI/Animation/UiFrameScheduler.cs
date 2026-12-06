@@ -1,5 +1,10 @@
 namespace Laveyana.Maui.UI.Animation;
 
+/// <summary>Contains a display timestamp and the time since this subscriber last drew a frame.</summary>
+/// <param name="Timestamp">Monotonic seconds from the display source.</param>
+/// <param name="Elapsed">Elapsed seconds capped for rendering after a stall.</param>
+public readonly record struct UiRenderFrame(double Timestamp, float Elapsed);
+
 /// <summary>Shares a display source among components owned by one UI thread or window.</summary>
 /// <remarks>Call this API and deliver source ticks on the owning UI thread.</remarks>
 public sealed class UiFrameScheduler : IDisposable
@@ -7,16 +12,36 @@ public sealed class UiFrameScheduler : IDisposable
     private readonly Func<Action<double>, IDisposable> _start;
     private readonly List<Subscription> _subscriptions = new();
     private IDisposable? _source;
+    private UiDisplayFrameClock _windowClock;
     private bool _starting, _ticking, _disposed, _needsCompaction;
     private int _generation;
+    private int _frameRateLimit;
 
     /// <summary>Creates a scheduler with a source that starts on the first subscription.</summary>
     /// <param name="start">Starts delivery of monotonic seconds and returns the source lifetime.</param>
     public UiFrameScheduler(Func<Action<double>, IDisposable> start) =>
         _start = start ?? throw new ArgumentNullException(nameof(start));
 
+    /// <summary>Limits frame delivery to every subscriber. Zero uses each subscriber's own limit.</summary>
+    public int FrameRateLimit
+    {
+        get => _frameRateLimit;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _frameRateLimit = value;
+        }
+    }
+
     /// <summary>Delivers elapsed seconds. Zero accepts every available display tick.</summary>
     public IDisposable Subscribe(Action<float> update, int framesPerSecond = 0)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        return SubscribeFrames(frame => update(frame.Elapsed), framesPerSecond);
+    }
+
+    /// <summary>Delivers the source timestamp and elapsed seconds under the global and local limits.</summary>
+    public IDisposable SubscribeFrames(Action<UiRenderFrame> update, int framesPerSecond = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(update);
@@ -29,6 +54,7 @@ public sealed class UiFrameScheduler : IDisposable
             try
             {
                 int generation = ++_generation;
+                _windowClock = default;
                 var source = _start(stamp => Tick(generation, stamp));
                 if (_disposed || _subscriptions.Count == 0) source.Dispose();
                 else _source = source;
@@ -46,12 +72,12 @@ public sealed class UiFrameScheduler : IDisposable
 
     private void Tick(int generation, double stamp)
     {
-        if (_disposed || generation != _generation || _ticking) return;
+        if (_disposed || generation != _generation || _ticking || !_windowClock.TryAdvance(stamp, _frameRateLimit, out _)) return;
         _ticking = true;
         try
         {
             int count = _subscriptions.Count;
-            for (int i = 0; i < count; i++) _subscriptions[i].Advance(stamp);
+            for (int i = 0; i < count; i++) _subscriptions[i].Advance(stamp, _frameRateLimit);
         }
         finally
         {
@@ -80,16 +106,18 @@ public sealed class UiFrameScheduler : IDisposable
         else Compact();
     }
 
-    private sealed class Subscription(UiFrameScheduler owner, Action<float> update, int framesPerSecond) : IDisposable
+    private sealed class Subscription(UiFrameScheduler owner, Action<UiRenderFrame> update, int framesPerSecond) : IDisposable
     {
         private UiDisplayFrameClock _clock;
         private UiFrameScheduler? _owner = owner;
-        private Action<float>? _update = update;
+        private Action<UiRenderFrame>? _update = update;
         public bool Active => _owner is not null;
 
-        public void Advance(double stamp)
+        public void Advance(double stamp, int globalLimit)
         {
-            if (_update is { } callback && _clock.TryAdvance(stamp, framesPerSecond, out float elapsed)) callback(elapsed);
+            if (_update is not { } callback) return;
+            int limit = globalLimit > 0 && framesPerSecond >= globalLimit ? 0 : framesPerSecond;
+            if (_clock.TryAdvance(stamp, limit, out float elapsed)) callback(new(stamp, elapsed));
         }
 
         public void Detach()

@@ -559,7 +559,23 @@ job.Update("Processing documents", progress: 0.45);
 job.Complete("Import", "Completed", retain: true);
 ```
 
-Use `UiAnimator` for finite fade, translation and custom animations, or `UiFrameScheduler` for display-driven components. Each subscriber has its own update limit and shares a single source owned by the scheduler.
+### Workspace motion
+
+Configure `workspace.UseAnimations()` before enabling the window's notification host to share its clock with overlays, page and section transitions, and display components. A view can request a local FPS limit with `TrackFrames`. When the window also has a limit, the lower one applies. The clock stops when the window is unavailable or the last subscriber suspends.
+
+```csharp
+using Laveyana.Maui.UI.Animation;
+using Laveyana.Maui.UI.Windows.Display;
+
+var animation = workspace.UseAnimations(UiWindowsFrameLoop.Start,
+    new() { FrameRate = UiFrameRate.Fps120 });
+animation.SetReducedMotion(!UiWindowsFrameLoop.SystemAnimationsEnabled);
+page.TrackVisual(animation.TrackFrames(DrawSpectrum, framesPerSecond: 60, visible: false));
+```
+
+Attach a native composition source with `UiWindowsFrameLoop.Start` or `UiAndroidFrameLoop.Start`. An unconfigured workspace source uses the window dispatcher timer. Use `SetReducedMotion` when the preference changes. It settles decorative transitions while display components can continue when visible. `AnimateAsync` supersedes the existing transition for the same view and channel.
+
+Use `UiAnimator` for standalone fade and translation. Frame limits cap callbacks. Observed cadence depends on the display and application workload.
 
 <details>
 <summary>Shared Android frame source</summary>
