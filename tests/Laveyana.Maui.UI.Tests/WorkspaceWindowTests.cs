@@ -94,6 +94,56 @@ public sealed class WorkspaceWindowTests
     }
 
     [Test]
+    public async Task ExplicitWindowOwnerTransfersExistingScopeAndControlsShutdownOrder()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        await using var scope = application.CreateChild(UiScopeKind.Window);
+        await using var sibling = application.CreateChild(UiScopeKind.Window);
+        var marker = scope.Services.GetRequiredService<Marker>();
+        var definition = new UiWorkspaceBuilder()
+            .View(Editor, context => new Label { BindingContext = context.Services.GetRequiredService<Marker>() })
+            .Fallback("main", profile => profile.Place(new(Editor))).Build();
+        var page = new ContentPage();
+        var window = new Window(page);
+        var factory = new UiWorkspaceFactory(definition);
+        await using var workspace = factory.AttachOwned(window, scope, new InlineDispatcher());
+        Assert.That(workspace.Context.Scope, Is.SameAs(scope));
+        Assert.That(workspace.Resize(Viewport(800, 600)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.FindView(Editor)!.BindingContext, Is.SameAs(marker));
+        // Explicit owner can complete app-specific work while the scope is still active.
+        Assert.That(scope.Stopping.IsCancellationRequested, Is.False);
+        Assert.That(page.Content, Is.SameAs(workspace.Root));
+        await Task.WhenAll(workspace.DisposeAsync().AsTask(), workspace.DisposeAsync().AsTask());
+        Assert.That(scope.Stopping.IsCancellationRequested, Is.True);
+        Assert.That(sibling.Stopping.IsCancellationRequested, Is.False);
+        Assert.That(application.Stopping.IsCancellationRequested, Is.False);
+        Assert.That(page.Content, Is.Null);
+    }
+
+    [Test]
+    public async Task ExplicitWindowOwnerRejectsInvalidOrClosingScopeWithoutConsumingIt()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        await using var scope = application.CreateChild(UiScopeKind.Window);
+        await using var closed = application.CreateChild(UiScopeKind.Window);
+        await closed.DisposeAsync();
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => new Label())
+            .Fallback("main", profile => profile.Place(new(Editor))).Build();
+        var factory = new UiWorkspaceFactory(definition);
+        var dispatcher = new InlineDispatcher();
+        var occupied = new Window(new ContentPage { Content = new Label() });
+        Assert.Throws<ArgumentException>(() => factory.AttachOwned(new Window(new ContentPage()), application, dispatcher));
+        Assert.Throws<ArgumentException>(() => factory.AttachOwned(occupied, scope, dispatcher));
+        Assert.That(scope.Stopping.IsCancellationRequested, Is.False);
+        Assert.Throws<ObjectDisposedException>(() => factory.AttachOwned(new Window(new ContentPage()), closed, dispatcher));
+        Assert.That(application.Stopping.IsCancellationRequested, Is.False);
+        await using var workspace = factory.AttachOwned(new Window(new ContentPage()), scope, dispatcher);
+        Assert.That(workspace.Context.Scope, Is.SameAs(scope));
+    }
+
+    [Test]
     public async Task ResizingReparentsExistingViewsAndPageOverridesReserveOrCollapse()
     {
         int editorCreations = 0;
