@@ -169,7 +169,8 @@ public sealed class UiJobHandle<TResult> : UiJobHandle
 {
     private readonly TaskCompletionSource<UiResult<TResult>> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal UiJobHandle(object owner, UiJobHandle[] dependencies, UiResourcePriority priority) : base(owner, dependencies, priority) { }
+    internal UiJobHandle(object owner, UiJobHandle[] dependencies, UiResourcePriority priority = UiResourcePriority.Normal)
+        : base(owner, dependencies, priority) { }
 
     internal override Task Finished => _completion.Task;
 
