@@ -50,7 +50,7 @@ public sealed class UiNotification
     internal bool WasOperation { get; }
     private IDispatcherTimer? _expiry;
     internal bool IsMiniature => _mini.IsVisible;
-    internal bool NeedsProgressAnimation => !Removed && !Removing && IsRunning && _hasProgress;
+    internal bool NeedsProgressAnimation => !_owner.ReducesMotion && !Removed && !Removing && IsRunning && _hasProgress;
     private static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     private readonly VerticalStackLayout _actions = new() { Spacing = 4 };
     private readonly Button _dismiss;
@@ -439,7 +439,8 @@ public sealed class UiNotification
                 _targetProgress = target;
             }
             _percent.Text = $"{_targetProgress:P0}";
-            _owner.EnsureNotificationProgressTimer();
+            if (_owner.ReducesMotion) SettleProgress();
+            else _owner.EnsureNotificationProgressTimer();
         }
         RefreshMiniLabel();
         if (actions is not null) SetActions(actions);
@@ -453,6 +454,15 @@ public sealed class UiNotification
         _ringDrawing.Active = false;
         _ringDrawing.Value = 0;
         _ring.Invalidate();
+    }
+
+    internal void SettleProgress()
+    {
+        if (!_hasProgress) return;
+        _displayProgress = _progressFrom = _targetProgress;
+        _ringDrawing.Value = _barDrawing.Value = _targetProgress;
+        _ringDrawing.Active = _barDrawing.Active = false;
+        (_mini.IsVisible ? _ring : _progress).Invalidate();
     }
 
     /// <summary>Finishes the operation and schedules its retention or expiry.</summary>

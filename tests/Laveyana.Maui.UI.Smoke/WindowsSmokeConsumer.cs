@@ -1,4 +1,7 @@
+using Laveyana.Maui.UI.Animation;
 using Laveyana.Maui.UI.Input;
+using Laveyana.Maui.UI.Windowing;
+using Laveyana.Maui.UI.Windows.Display;
 using Laveyana.Maui.UI.Windows.Input;
 using Laveyana.Maui.UI.Windows.Windowing;
 using Microsoft.Maui.Controls;
@@ -10,6 +13,13 @@ public static class WindowsSmokeConsumer
 {
     public static UiWindowsInputAdapter AttachInput(Window window, UiInputRouter router) =>
         UiWindowsInputAdapter.Attach(window, router);
+
+    public static UiAnimationCoordinator UseCompositionFrames(UiWorkspaceWindow workspace)
+    {
+        var animation = workspace.UseAnimations(UiWindowsFrameLoop.Start);
+        animation.SetReducedMotion(!UiWindowsFrameLoop.SystemAnimationsEnabled);
+        return animation;
+    }
 
     /// <summary>Создаёт конфигурацию пользовательского заголовка.</summary>
     public static UiChromeOptions CreateOptions() => new UiChromeOptions

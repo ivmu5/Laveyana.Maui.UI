@@ -83,6 +83,7 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
             {
                 previous = _active?.View;
                 _active = null;
+                _workspace.FinishAppearance(_stack);
                 if (previous is not null) _stack.Children.Remove(previous);
                 if (ReferenceEquals(_outlet.Content, _stack)) _outlet.Content = null;
                 try { SetWorkspacePage(null); }
@@ -134,6 +135,7 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
                         host._stack.Children.Add(next.View);
                     }
                     if (_previous is { } replaced) host._stack.Children.Remove(replaced.View);
+                    if (candidate is not null) host._workspace.AnimateAppearance(host._stack);
                 }
 
                 host._active = candidate;
@@ -150,6 +152,7 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
                     host._stack.Children.Remove(attempted.View);
                 if (_previous is { } original && !host._stack.Children.Contains(original.View))
                     host._stack.Children.Add(original.View);
+                host._workspace.FinishAppearance(host._stack);
                 host._active = _previous;
                 _applied = false;
                 host.SetWorkspacePage(_previous?.Options);

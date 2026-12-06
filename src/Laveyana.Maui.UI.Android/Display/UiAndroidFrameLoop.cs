@@ -25,6 +25,9 @@ public sealed class UiAndroidFrameLoop : IDisposable
         return Choreographer.Instance is { } choreographer ? new(choreographer, draw) : null;
     }
 
+    /// <summary>Reads the current system preference for animations on Android API 26 and newer.</summary>
+    public static bool SystemAnimationsEnabled => !OperatingSystem.IsAndroidVersionAtLeast(26) || global::Android.Animation.ValueAnimator.AreAnimatorsEnabled();
+
     private void Tick(long timestamp)
     {
         if (_draw is not { } draw) return;

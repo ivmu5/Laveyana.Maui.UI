@@ -41,4 +41,17 @@ public sealed class NotificationFrameTests
         host.PauseDisplayFrames(false);
         Assert.That(host.NeedsDisplayFrames, Is.False);
     }
+
+    [Test]
+    public void ReducedMotionFinishesCurrentAndFutureNotificationTransitionsWithoutFrames()
+    {
+        var grid = new Grid();
+        using var host = new UiNotificationHost(grid, null, null, () => { });
+        int finished = 0;
+        host.AnimateMotion(grid, "expand", 100, Easing.Linear, _ => { }, () => finished++);
+        host.SetReducedMotion(true);
+        host.AnimateMotion(grid, "dismiss", 100, Easing.Linear, _ => { }, () => finished++);
+        Assert.That(finished, Is.EqualTo(2));
+        Assert.That(host.NeedsDisplayFrames, Is.False);
+    }
 }

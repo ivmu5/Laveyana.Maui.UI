@@ -10,6 +10,18 @@ namespace Laveyana.Maui.UI.Tests;
 public sealed class SharedDisplayTests
 {
     [Test]
+    public void LeavingAutomaticModeAcceptsTheFirstFrameAndStartsANewCadence()
+    {
+        UiDisplayFrameClock clock = default;
+        Assert.That(clock.TryAdvance(1, 30, out _), Is.True);
+        Assert.That(clock.TryAdvance(1.001, 0, out _), Is.True);
+        Assert.That(clock.TryAdvance(1.002, 0, out _), Is.True);
+        Assert.That(clock.TryAdvance(1.003, 30, out _), Is.True);
+        Assert.That(clock.TryAdvance(1.02, 30, out _), Is.False);
+        Assert.That(clock.TryAdvance(1.04, 30, out _), Is.True);
+    }
+
+    [Test]
     public void DisplayClockSkipsInvalidAndExcessFrames()
     {
         UiDisplayFrameClock clock = default;

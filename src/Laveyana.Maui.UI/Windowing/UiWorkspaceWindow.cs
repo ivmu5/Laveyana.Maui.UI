@@ -1,10 +1,14 @@
+using System.Diagnostics;
+using Laveyana.Maui.UI.Animation;
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Dispatching;
 using Laveyana.Maui.UI.Input;
+using Laveyana.Maui.UI.Navigation;
 using Laveyana.Maui.UI.Notifications;
 using Laveyana.Maui.UI.Overlays;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Devices;
+using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Hosting;
 
 namespace Laveyana.Maui.UI.Windowing;
@@ -67,6 +71,8 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private UiOverlayHost? _overlays;
     private UiNotificationHost? _notifications;
     private Grid? _notificationSurface;
+    private UiAnimationCoordinator? _animations;
+    private IUiPageVisualActivity? _notificationFrames;
     private TaskCompletionSource? _renderEnded;
     private bool _rendering;
     private volatile bool _closing;
@@ -93,6 +99,25 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     /// <summary>Gets the last automatic layout or window shutdown error, when present.</summary>
     public UiError? LastError { get; private set; }
 
+    /// <summary>Enables a shared frame source for this workspace. The default uses the window dispatcher timer.</summary>
+    public UiAnimationCoordinator UseAnimations(Func<Action<double>, IDisposable>? startFrames = null, UiMotionSettings? settings = null)
+    {
+        VerifyAccess();
+        if (_animations is { } existing)
+        {
+            if (settings is not null) existing.Configure(settings);
+            return existing;
+        }
+
+        var window = Context.Window;
+        _animations = new(_owner, startFrames ?? (draw => new DispatcherFrames(window.Dispatcher, draw)), settings);
+        window.Activated += OnWindowActivated;
+        window.Deactivated += OnWindowDeactivated;
+        window.Resumed += OnWindowResumed;
+        window.Stopped += OnWindowStopped;
+        return _animations;
+    }
+
     /// <summary>Enables the shared overlay stack for this window and its input router.</summary>
     public UiOverlayHost UseOverlays(UiInputRouter input)
     {
@@ -104,7 +129,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
                 throw new InvalidOperationException("The workspace already uses a different input router.");
             return existing;
         }
-        var host = new UiOverlayHost(Root, _owner, input, _layout.SetHostedModal, _layout.IsInModalLayer);
+        var host = new UiOverlayHost(Root, _owner, input, _layout.SetHostedModal, _layout.IsInModalLayer, SetAppearance);
         _layout.AttachSurface(host.OverlayLayer, UiWorkspaceLayer.Overlay, 2);
         _layout.AttachSurface(host.ModalLayer, UiWorkspaceLayer.Modal, 1);
         return _overlays = host;
@@ -118,13 +143,45 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         if (_notifications is { } existing) return existing;
         style ??= new() { SplitNotificationFlow = true };
         var surface = new Grid();
-        var host = onFrameDemandChanged is null ? new UiNotificationHost(surface, style, topInset)
-            : new UiNotificationHost(surface, style, topInset, onFrameDemandChanged);
+        var animations = _animations;
+        Action? frameDemand = onFrameDemandChanged ?? (animations is null ? null : SyncNotificationFrames);
+        var host = frameDemand is null ? new UiNotificationHost(surface, style, topInset)
+            : new UiNotificationHost(surface, style, topInset, frameDemand);
         host.SetCompactRailInset(CurrentLayout?.Plan.CompactRailInset ?? 12);
         _layout.AttachSurface(surface, UiWorkspaceLayer.Overlay, 1);
         _notificationSurface = surface;
-        return _notifications = host;
+        _notifications = host;
+        if (animations is not null && onFrameDemandChanged is null)
+        {
+            _notificationFrames = animations.TrackFrames(frame => host.AdvanceDisplayFrame(frame.Timestamp), visible: false);
+            animations.Visibility.RenderAvailabilityChanged += OnNotificationVisibility;
+            animations.MotionPreferenceChanged += host.SetReducedMotion;
+            host.SetReducedMotion(animations.ReducesMotion);
+            host.PauseDisplayFrames(!animations.Visibility.CanRender);
+        }
+        return host;
     }
+
+    internal void AnimateAppearance(VisualElement view) => _animations?.AnimateAppearance(view);
+    internal void FinishAppearance(VisualElement view) => _animations?.StopAppearance(view, settle: true);
+
+    private void SetAppearance(VisualElement view, bool shown)
+    {
+        if (shown) AnimateAppearance(view);
+        else _animations?.StopAppearance(view, settle: false);
+    }
+
+    private void SyncNotificationFrames()
+    {
+        if (_notifications?.NeedsDisplayFrames == true) _notificationFrames?.Resume();
+        else _notificationFrames?.Suspend();
+    }
+
+    private void OnNotificationVisibility(bool visible) => _notifications?.PauseDisplayFrames(!visible);
+    private void OnWindowActivated(object? sender, EventArgs args) => _animations?.Visibility.Update(active: true);
+    private void OnWindowDeactivated(object? sender, EventArgs args) => _animations?.Visibility.Update(active: false);
+    private void OnWindowResumed(object? sender, EventArgs args) => _animations?.Visibility.Update(visible: true);
+    private void OnWindowStopped(object? sender, EventArgs args) => _animations?.Visibility.Update(visible: false);
 
     /// <summary>Gets an already created slot view, including a detached one.</summary>
     public TView? FindView<TView>(UiWorkspaceSlot<TView> slot) where TView : View
@@ -195,7 +252,8 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         try
         {
             var plan = _definition.Resolve(viewport, options);
-            _layout.Apply(plan.Plan, slot => _definition.CreateView(slot, Context), () => ChangeTitle(options, title));
+            _layout.Apply(plan.Plan, slot => _definition.CreateView(slot, Context), () => ChangeTitle(options, title),
+                _animations is null ? null : SetAppearance);
             CurrentLayout = plan;
             _viewport = viewport;
             _pageOptions = options;
@@ -279,6 +337,15 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         _closed = true;
         Root.SizeChanged -= OnSizeChanged;
         Context.Window.Destroying -= OnDestroying;
+        if (_animations is { } animations)
+        {
+            Context.Window.Activated -= OnWindowActivated;
+            Context.Window.Deactivated -= OnWindowDeactivated;
+            Context.Window.Resumed -= OnWindowResumed;
+            Context.Window.Stopped -= OnWindowStopped;
+            animations.Visibility.RenderAvailabilityChanged -= OnNotificationVisibility;
+            if (_notifications is { } host) animations.MotionPreferenceChanged -= host.SetReducedMotion;
+        }
         if (_overlays is { } overlays)
         {
             overlays.Dispose();
@@ -293,6 +360,10 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
             _notifications = null;
             _notificationSurface = null;
         }
+        _notificationFrames?.Dispose();
+        _notificationFrames = null;
+        _animations?.Dispose();
+        _animations = null;
         _layout.Clear();
         if (ReferenceEquals(_page.Content, Root)) _page.Content = null;
         CurrentLayout = null;
@@ -301,6 +372,30 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     private static UiError Error(string code, Exception failure) =>
         new(code, string.IsNullOrWhiteSpace(failure.Message) ? "The workspace operation failed." : failure.Message);
+
+    private sealed class DispatcherFrames : IDisposable
+    {
+        private readonly IDispatcherTimer _timer;
+        private readonly Action<double> _draw;
+
+        internal DispatcherFrames(IDispatcher dispatcher, Action<double> draw)
+        {
+            _draw = draw;
+            _timer = dispatcher.CreateTimer();
+            _timer.Interval = TimeSpan.FromMilliseconds(16);
+            _timer.IsRepeating = true;
+            _timer.Tick += Tick;
+            _timer.Start();
+        }
+
+        private void Tick(object? sender, EventArgs args) => _draw(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+
+        public void Dispose()
+        {
+            _timer.Stop();
+            _timer.Tick -= Tick;
+        }
+    }
 }
 
 /// <summary>Registers a workspace definition for use in MauiProgram.</summary>
