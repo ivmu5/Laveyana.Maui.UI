@@ -108,5 +108,22 @@ public sealed class VirtualListTests
         Assert.That(binds, Is.EqualTo(2));
     }
 
+    [Test]
+    public void ReplacingLargeSnapshotsFollowsTheAnchorAndKeepsItsInRowOffset()
+    {
+        var list = new UiVirtualList<Item, Label>(40, static () => new Label(),
+            (row, item, _) => row.Text = item.Index.ToString(), spacing: 0) { ScrollAnchorKey = item => item.Index };
+        ((IView)list).Arrange(new Rect(0, 0, 320, 160));
+        list.SetItems(Enumerable.Range(0, 100_000).Select(i => new Item(i)).ToArray());
+        ((IScrollView)list).VerticalOffset = 410;
+        list.SetItems(Enumerable.Range(-2, 100_002).Select(i => new Item(i)).ToArray());
+        Assert.That(list.ScrollY, Is.EqualTo(490));
+        Assert.That(list.Items[(int)(list.ScrollY / 40)].Index, Is.EqualTo(10));
+        Assert.That(list.RealizedCount, Is.LessThanOrEqualTo(9));
+        list.SetItems(Enumerable.Range(20, 6).Select(i => new Item(i)).ToArray());
+        Assert.That(list.ScrollY, Is.EqualTo(80));
+        Assert.That(list.RealizedCount, Is.LessThanOrEqualTo(6));
+    }
+
     private sealed record Item(int Index);
 }

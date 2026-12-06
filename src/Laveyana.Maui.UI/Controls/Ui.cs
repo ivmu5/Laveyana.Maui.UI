@@ -12,7 +12,24 @@ public static class Ui
     /// <summary>Создаёт стилизованную надпись.</summary>
     public static Label Text(string text, double size = UiDesignTokens.BodyFontSize, UiColorRole role = UiColorRole.Text,
         bool bold = false, string? font = null)
-        => new Label { Text = text }.WithFont(size, font, bold).WithTextColor(role);
+    {
+        var label = new Label { Text = text }.WithFont(size, font, bold).WithTextColor(role);
+        if (size == UiDesignTokens.BodyFontSize)
+            label.SetDynamicResource(Label.FontSizeProperty, UiThemeManager.FontSizeKey(UiTextRole.Body));
+        if (font is null) label.SetDynamicResource(Label.FontFamilyProperty, UiThemeManager.FontFamilyKey);
+        return label;
+    }
+
+    /// <summary>Creates a label that follows a theme's typography role.</summary>
+    public static Label Text(string text, UiTextRole textRole, UiColorRole role = UiColorRole.Text, bool bold = false, string? font = null)
+    {
+        var style = UiTypography.Default(textRole);
+        var label = Text(text, style.FontSize, role, bold || style.Weight == FontAttributes.Bold, font);
+        label.LineBreakMode = style.Wrapping;
+        label.MaxLines = style.MaxLines;
+        label.SetDynamicResource(Label.FontSizeProperty, UiThemeManager.FontSizeKey(textRole));
+        return label;
+    }
 
     /// <summary>Создаёт кнопку с семантической расцветкой.</summary>
     public static Button Button(string text, bool primary = false, string? font = null)
@@ -28,6 +45,8 @@ public static class Ui
             FontAttributes = primary ? FontAttributes.Bold : FontAttributes.None
         };
         button.WithBackground(primary ? UiColorRole.Primary : UiColorRole.Button);
+        button.SetDynamicResource(Microsoft.Maui.Controls.Button.FontSizeProperty, UiThemeManager.FontSizeKey(UiTextRole.Action));
+        if (font is null) button.SetDynamicResource(Microsoft.Maui.Controls.Button.FontFamilyProperty, UiThemeManager.FontFamilyKey);
         button.SetDynamicResource(Microsoft.Maui.Controls.Button.TextColorProperty, UiThemeManager.ColorKey(primary ? UiColorRole.OnPrimary : UiColorRole.Text));
         return button;
     }
@@ -59,6 +78,8 @@ public static class Ui
             UiThemeManager.ColorKey(UiColorRole.Text));
         entry.SetDynamicResource(Microsoft.Maui.Controls.Entry.PlaceholderColorProperty,
             UiThemeManager.ColorKey(UiColorRole.Muted));
+        entry.SetDynamicResource(Microsoft.Maui.Controls.Entry.FontSizeProperty, UiThemeManager.FontSizeKey(UiTextRole.Body));
+        entry.SetDynamicResource(Microsoft.Maui.Controls.Entry.FontFamilyProperty, UiThemeManager.FontFamilyKey);
         entry.WithBackground(UiColorRole.Overlay);
         return entry;
     }
@@ -97,7 +118,7 @@ public static class Ui
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },
             ColumnSpacing = 10
         };
-        var label = Text(title, 13);
+        var label = Text(title, UiTextRole.Body);
         label.VerticalOptions = LayoutOptions.Center;
         row.Add(label);
         Grid.SetColumn((BindableObject)control, 1);
@@ -109,7 +130,7 @@ public static class Ui
     public static Border Section(string title, params View[] content)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
-        return Card(Stack(8, [Text(title, 16, UiColorRole.Accent, bold: true), .. content]));
+        return Card(Stack(8, [Text(title, UiTextRole.SectionTitle, UiColorRole.Accent, bold: true), .. content]));
     }
 
     /// <summary>Создаёт адаптивную сетку карточек.</summary>

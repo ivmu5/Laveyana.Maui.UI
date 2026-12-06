@@ -91,7 +91,7 @@ public partial class App : Application
 }
 ```
 
-Фабрики [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) возвращают обычные представления MAUI. Используйте их вместе с другими представлениями или собственными компонентами; явно применяйте [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs), когда требуется оформление текста по ролям.
+Вызовите `workspace.UseTheme(settings)`, чтобы задать цвета и типографику одного окна. В `FontFamily` можно передать имя зарегистрированного шрифта MAUI, а `TextScale` применяется вместе с системным масштабированием. Меню и уведомления используют те же ресурсы. Фабрики [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) возвращают представления MAUI. `Ui.Text(title, UiTextRole.SectionTitle)` использует размер своей роли. Для собственных представлений можно применять [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) напрямую.
 
 ```csharp
 using Laveyana.Maui.UI.Controls;
@@ -499,6 +499,8 @@ sealed record DocumentRow(string Title);
 ```
 
 Используйте `SetItems` для замены снимка моделей и `Refresh` после изменения свойств существующих моделей. Передайте необязательный обработчик `release`, чтобы снимать подписки прежней модели перед повторным использованием строки. Обработчик привязки также должен допускать повторный вызов для той же модели.
+
+Задайте `ScrollAnchorKey`, чтобы сохранить верхнюю видимую строку и её смещение при вставке и перестановке элементов. `UiSwipeActions.Wrap` добавляет к строке действия с обеих сторон через MAUI SwipeView. Те же действия можно передать в `ShowMenu` для управления клавиатурой и мышью.
 
 <details>
 <summary>Контракт виртуализации</summary>

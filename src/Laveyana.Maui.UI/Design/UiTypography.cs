@@ -28,6 +28,12 @@ public readonly record struct UiTextStyle(double FontSize, FontAttributes Weight
 /// <summary>Применяет семантические стили с системным масштабированием текста.</summary>
 public sealed class UiTypography(string? fontFamily = null, Func<UiTextRole, UiTextStyle>? getStyle = null)
 {
+    /// <summary>Gets the font alias or platform font name.</summary>
+    public string? FontFamily { get; } = fontFamily;
+
+    /// <summary>Multiplies design sizes while retaining native font scaling.</summary>
+    public double Scale { get; init; } = 1;
+
     /// <summary>Читает стандартный стиль. Приложение может переопределять отдельные роли.</summary>
     public static UiTextStyle Default(UiTextRole role) => role switch
     {
@@ -46,8 +52,8 @@ public sealed class UiTypography(string? fontFamily = null, Func<UiTextRole, UiT
     public void Apply(Label label, UiTextRole role)
     {
         ArgumentNullException.ThrowIfNull(label);
-        var style = Resolve(role);
-        label.FontFamily = fontFamily;
+        var style = GetStyle(role);
+        label.FontFamily = FontFamily;
         label.FontSize = style.FontSize;
         label.FontAttributes = style.Weight;
         label.FontAutoScalingEnabled = true;
@@ -61,8 +67,8 @@ public sealed class UiTypography(string? fontFamily = null, Func<UiTextRole, UiT
     public void Apply(Button button, UiTextRole role = UiTextRole.Action)
     {
         ArgumentNullException.ThrowIfNull(button);
-        var style = Resolve(role);
-        button.FontFamily = fontFamily;
+        var style = GetStyle(role);
+        button.FontFamily = FontFamily;
         button.FontSize = style.FontSize;
         button.FontAttributes = style.Weight;
         button.FontAutoScalingEnabled = true;
@@ -70,13 +76,15 @@ public sealed class UiTypography(string? fontFamily = null, Func<UiTextRole, UiT
         button.CharacterSpacing = style.CharacterSpacing;
     }
 
-    private UiTextStyle Resolve(UiTextRole role)
+    /// <summary>Gets the validated style with its size scaled for this typography.</summary>
+    public UiTextStyle GetStyle(UiTextRole role)
     {
         var style = getStyle?.Invoke(role) ?? Default(role);
-        if (!(style.FontSize > 0) || !double.IsFinite(style.FontSize) || style.MaxLines is 0 or < -1 ||
+        double size = style.FontSize * Scale;
+        if (!(style.FontSize > 0) || !(size > 0) || !double.IsFinite(size) || style.MaxLines is 0 or < -1 ||
             !double.IsFinite(style.CharacterSpacing) ||
             (style.LineHeight != -1 && (!(style.LineHeight > 0) || !double.IsFinite(style.LineHeight))))
             throw new ArgumentOutOfRangeException(nameof(role), "The resolved text style has invalid metrics.");
-        return style;
+        return style with { FontSize = size };
     }
 }
