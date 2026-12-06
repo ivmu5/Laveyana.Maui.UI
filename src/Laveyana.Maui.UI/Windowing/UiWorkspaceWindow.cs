@@ -41,13 +41,44 @@ public sealed class UiWorkspaceFactory
     /// <summary>Attaches a workspace to an empty ContentPage and creates its window scope.</summary>
     public UiWorkspaceWindow Attach(Window window, UiScope parent, IUiDispatcher? owner = null)
     {
-        ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(parent);
+        var (page, dispatcher) = ValidateWindow(window, owner);
+        return AttachCore(window, page, dispatcher, parent.CreateChild(UiScopeKind.Window), closeOnDestroying: true);
+    }
+
+    /// <summary>Attaches a workspace using an existing window scope and explicit external shutdown.</summary>
+    /// <remarks>
+    /// The caller must exclusively transfer an active window scope to the workspace.
+    /// No native Destroying handler is registered: the window owner must stop and join
+    /// application work, then await the workspace's DisposeAsync before releasing
+    /// the owning application/session scope. Do not separately dispose the transferred
+    /// scope before workspace shutdown. Validation errors leave the supplied scope
+    /// untouched; failures after ownership transfer initiate workspace cleanup.
+    /// </remarks>
+    public UiWorkspaceWindow AttachOwned(Window window, UiScope windowScope, IUiDispatcher? owner = null)
+    {
+        ArgumentNullException.ThrowIfNull(windowScope);
+        if (windowScope.Kind != UiScopeKind.Window)
+            throw new ArgumentException("An existing window scope is required.", nameof(windowScope));
+        var (page, dispatcher) = ValidateWindow(window, owner);
+        // Reject closing/closed scopes, including scopes with a closing ancestor.
+        _ = windowScope.Services;
+        return AttachCore(window, page, dispatcher, windowScope, closeOnDestroying: false);
+    }
+
+    private static (ContentPage Page, IUiDispatcher Dispatcher) ValidateWindow(Window window, IUiDispatcher? owner)
+    {
+        ArgumentNullException.ThrowIfNull(window);
         if (window.Page is not ContentPage { Content: null } page)
             throw new ArgumentException("A workspace needs a window with an empty ContentPage.", nameof(window));
         owner ??= new MauiUiDispatcher(window.Dispatcher);
         if (owner.IsDispatchRequired) throw new InvalidOperationException("Attach the workspace on its window dispatcher.");
-        var host = new UiWorkspaceWindow(_definition, window, page, owner, parent.CreateChild(UiScopeKind.Window));
+        return (page, owner);
+    }
+
+    private UiWorkspaceWindow AttachCore(Window window, ContentPage page, IUiDispatcher owner, UiScope scope, bool closeOnDestroying)
+    {
+        var host = new UiWorkspaceWindow(_definition, window, page, owner, scope, closeOnDestroying);
         try { host.Attach(); }
         catch
         {
@@ -64,6 +95,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private readonly UiWorkspaceDefinition _definition;
     private readonly ContentPage _page;
     private readonly IUiDispatcher _owner;
+    private readonly bool _closeOnDestroying;
     private readonly WorkspaceApplier _layout = new();
     private readonly object _shutdownGate = new();
     private Task? _shutdown;
@@ -85,11 +117,12 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private volatile bool _closing;
     private bool _closed;
 
-    internal UiWorkspaceWindow(UiWorkspaceDefinition definition, Window window, ContentPage page, IUiDispatcher owner, UiScope scope)
+    internal UiWorkspaceWindow(UiWorkspaceDefinition definition, Window window, ContentPage page, IUiDispatcher owner, UiScope scope, bool closeOnDestroying)
     {
         _definition = definition;
         _page = page;
         _owner = owner;
+        _closeOnDestroying = closeOnDestroying;
         Context = new(window, scope);
     }
 
@@ -375,7 +408,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     {
         _page.Content = Root;
         Root.SizeChanged += OnSizeChanged;
-        Context.Window.Destroying += OnDestroying;
+        if (_closeOnDestroying) Context.Window.Destroying += OnDestroying;
     }
 
     internal async void CloseFromWindow()
@@ -582,7 +615,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         _closed = true;
         _navigation = null;
         Root.SizeChanged -= OnSizeChanged;
-        Context.Window.Destroying -= OnDestroying;
+        if (_closeOnDestroying) Context.Window.Destroying -= OnDestroying;
         var animations = _animations;
         var notifications = _notifications;
         var overlays = _overlays;
