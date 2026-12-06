@@ -34,6 +34,8 @@ Use a .NET 10 MAUI project with the workloads for its target platforms. The repo
 dotnet add package Laveyana.Maui.UI
 ```
 
+The development branch contains V1 preparation changes not yet published on NuGet. Use the published-version documentation or pinned source builds for integration; do not distribute CI candidates under the old published version. See [V1 readiness](docs/v1-release-readiness.md).
+
 Add platform packages only to the matching targets. All three are released together; use the same published version. Version numbers follow `v.YY.MM.vv` rather than SemVer; major zero indicates an API that may change. The Git tag uses a `v` prefix, the NuGet version does not.
 
 <details>

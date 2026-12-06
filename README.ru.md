@@ -39,6 +39,8 @@ dotnet add package Laveyana.Maui.UI
 <details>
 <summary>Подключение пакетов в мультиплатформенном проекте</summary>
 
+Ветка разработки содержит изменения подготовки V1, ещё не опубликованные на NuGet. Для интеграции используйте документацию опубликованной версии или зафиксированные исходники. Не распространяйте пакеты CI под прежним опубликованным номером. См. [готовность V1](docs/v1-release-readiness.md).
+
 ```xml
 <!-- Example: use the same published version for all packages. -->
 <PropertyGroup>

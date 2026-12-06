@@ -18,6 +18,8 @@ state.PropertyChanged += (sender, args) =>
     names.Add(args.PropertyName);
 };
 
+int batches = 0;
+var observation = model.Subscribe(_ => batches++);
 var initial = model.CaptureSnapshot();
 Require(initial.Get(Mixer.ObservableKeys.Total) == 3, "The initial snapshot did not include both models.");
 using (model.BeginUpdate())
@@ -28,6 +30,8 @@ using (model.BeginUpdate())
 }
 var committed = model.CaptureSnapshot();
 model.Level = model.Level;
+Require(model.GetRevision() == 1 && batches == 1, "Concrete-model state extensions did not preserve the commit contract.");
+observation.Dispose();
 Require(state.Revision == 1 && ReferenceEquals(committed, state.CaptureSnapshot()), "An unchanged value advanced the revision.");
 Require(committed.Get(MixerBase.ObservableKeys.Level) == 4 && committed.Get(Mixer.ObservableKeys.Total) == 9,
     "The committed snapshot did not contain both models.");
