@@ -57,6 +57,37 @@ public sealed class ThemeAndNumberTests
         });
     }
 
+    [TestCase(0, .06, .06, .06)]
+    [TestCase(.04, .4, .04, .04)]
+    [TestCase(-.06, 0, -.06, -.06)]
+    [TestCase(-.4, -.04, -.04, -.04)]
+    [TestCase(.04, .06, .05, .06)]
+    public void Nonaligned_bounds_remain_exact_and_normalization_is_idempotent(double min, double max, double input, double expected)
+    {
+        var range = new UiNumberRange(min, max, input, .01, 1);
+        range.Validate();
+        double result = range.Normalize(input);
+        Assert.That(result, Is.EqualTo(expected));
+        Assert.That(result, Is.InRange(min, max));
+        Assert.That(range.Normalize(result), Is.EqualTo(result));
+    }
+
+    [Test]
+    public void Randomized_normalization_is_bounded_and_idempotent()
+    {
+        var random = new Random(505);
+        for (int i = 0; i < 10_000; i++)
+        {
+            double min = random.NextDouble() * 200 - 100;
+            double max = min + .00001 + random.NextDouble() * 100;
+            var range = new UiNumberRange(min, max, double.NaN, .01, i % 9);
+            double raw = i % 10 == 0 ? double.NaN : random.NextDouble() * 400 - 200;
+            double value = range.Normalize(raw);
+            Assert.That(value, Is.InRange(min, max));
+            Assert.That(range.Normalize(value), Is.EqualTo(value));
+        }
+    }
+
     [Test]
     public void Range_rejects_invalid_configuration()
     {

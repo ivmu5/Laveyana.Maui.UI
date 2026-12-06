@@ -16,12 +16,13 @@ public readonly record struct UiNumberRange(double Minimum, double Maximum, doub
         if (Decimals is < 0 or > 8)
             throw new ArgumentOutOfRangeException(nameof(Decimals));
     }
-    /// <summary>Ограничивает значение диапазоном и округляет до выбранной точности.</summary>
+    /// <summary>Округляет значение, не выходя за точные границы. Граница может иметь больше знаков, чем Decimals.</summary>
     public double Normalize(double number)
     {
         if (!double.IsFinite(number)) number = DefaultValue;
         if (!double.IsFinite(number)) number = Minimum;
-        return Math.Round(Math.Clamp(number, Minimum, Maximum), Decimals, MidpointRounding.AwayFromZero);
+        return Math.Clamp(Math.Round(Math.Clamp(number, Minimum, Maximum), Decimals,
+            MidpointRounding.AwayFromZero), Minimum, Maximum);
     }
 }
 
@@ -31,12 +32,14 @@ public sealed class UiNumberInput : Grid
     /// <summary>Двусторонне привязываемое числовое значение.</summary>
     public static readonly BindableProperty ValueProperty = BindableProperty.Create(nameof(Value),
         typeof(double), typeof(UiNumberInput), 0d, BindingMode.TwoWay,
+        coerceValue: (bindable, value) => ((UiNumberInput)bindable).Range.Normalize((double)value),
         propertyChanged: (bindable, oldValue, newValue) =>
             ((UiNumberInput)bindable).OnValuePropertyChanged((double)oldValue, (double)newValue));
 
     private readonly Entry _entry;
     private readonly Slider? _slider;
     private bool _updating;
+    private readonly string _displayFormat;
 
     /// <summary>Диапазон допустимых значений.</summary>
     public UiNumberRange Range { get; }
@@ -48,7 +51,7 @@ public sealed class UiNumberInput : Grid
     public double Value
     {
         get => (double)GetValue(ValueProperty);
-        set => SetValue(ValueProperty, Range.Normalize(value));
+        set => SetValue(ValueProperty, value);
     }
     /// <summary>Возникает при фактическом изменении числового значения.</summary>
     public event EventHandler<double>? ValueChanged;
@@ -57,7 +60,10 @@ public sealed class UiNumberInput : Grid
     public UiNumberInput(string title, string unit, UiNumberRange range, bool showSlider = true)
     {
         range.Validate();
+        if (showSlider && !double.IsFinite(range.Maximum - range.Minimum))
+            throw new ArgumentException("The slider requires a finite range width. Use an entry without a slider for this range.", nameof(range));
         Range = range;
+        _displayFormat = range.Decimals == 0 ? "0" : $"0.{new string('#', range.Decimals)}";
         Title = title;
         Unit = unit;
         ColumnSpacing = 6;
@@ -82,13 +88,28 @@ public sealed class UiNumberInput : Grid
         Children.Add(suffix);
         if (showSlider)
         {
-            _slider = new Slider { Minimum = range.Minimum, Maximum = range.Maximum };
+            _slider = new Slider();
+            // The native MAUI Slider validates each bound against the other current bound.
+            if (range.Minimum >= _slider.Maximum)
+            {
+                _slider.Maximum = range.Maximum;
+                _slider.Minimum = range.Minimum;
+            }
+            else
+            {
+                _slider.Minimum = range.Minimum;
+                _slider.Maximum = range.Maximum;
+            }
             _slider.SetDynamicResource(Slider.MinimumTrackColorProperty, UiThemeManager.ColorKey(UiColorRole.Accent));
             _slider.SetDynamicResource(Slider.MaximumTrackColorProperty, UiThemeManager.ColorKey(UiColorRole.Border));
             _slider.SetDynamicResource(Slider.ThumbColorProperty, UiThemeManager.ColorKey(UiColorRole.Accent));
             _slider.ValueChanged += (_, args) =>
             {
-                if (!_updating && IsEnabled) Value = args.NewValue;
+                if (_updating || !IsEnabled) return;
+                double previous = Value;
+                Value = args.NewValue;
+                // A raw slider position can normalize to the existing bindable value.
+                if (previous == Value) RefreshControls();
             };
             Grid.SetColumn((BindableObject)_slider, 0);
             Children.Add(_slider);
@@ -111,45 +132,62 @@ public sealed class UiNumberInput : Grid
     /// <summary>Сбрасывает значение к исходному.</summary>
     public void Reset()
     {
-        if (IsEnabled) Value = Range.Normalize(Range.DefaultValue);
+        if (!IsEnabled) return;
+        Value = Range.DefaultValue;
+        RefreshControls();
     }
     /// <summary>Изменяет значение на указанное число шагов.</summary>
     public void Increment(double steps = 1)
     {
-        if (IsEnabled && double.IsFinite(steps)) Value = Range.Normalize(Value + Range.Step * steps);
+        if (!IsEnabled || !double.IsFinite(steps)) return;
+        // Finite operands can overflow. Clamp by direction instead of resetting to DefaultValue.
+        double next = Math.FusedMultiplyAdd(Range.Step, steps, Value);
+        Value = Math.Clamp(next, Range.Minimum, Range.Maximum);
+        RefreshControls();
     }
 
     /// <summary>Подтверждает ввод и принимает точку или запятую в качестве разделителя.</summary>
     public void Commit()
     {
-        if (!IsEnabled) return;
-        string source = (_entry.Text ?? "").Trim().Replace(',', '.');
-        if (double.TryParse(source, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+        if (IsEnabled && TryParse(_entry.Text, CultureInfo.CurrentCulture, out var parsed))
             Value = parsed;
+        // Reject incomplete/invalid/non-finite text without changing the last committed value.
         RefreshControls();
     }
 
     private void OnValuePropertyChanged(double previous, double requested)
     {
         if (_entry is null) return;
-        double normalized = Range.Normalize(requested);
-        if (normalized != requested)
-        {
-            SetValue(ValueProperty, normalized);
-            return;
-        }
         RefreshControls();
-        if (!_updating && normalized != previous) ValueChanged?.Invoke(this, normalized);
+        if (!_updating && requested != previous) ValueChanged?.Invoke(this, requested);
+    }
+
+    private static bool TryParse(string? text, CultureInfo culture, out double value)
+    {
+        // Do not accept group separators: "1,234" is a decimal in this control, not 1234.
+        if (double.TryParse(text, NumberStyles.Float, culture, out value) && double.IsFinite(value)) return true;
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value)) return true;
+        return text is not null && text.Contains(',') && !text.Contains('.') &&
+            double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+            double.IsFinite(value);
     }
 
     private void RefreshControls()
     {
+        bool wasUpdating = _updating;
         _updating = true;
         try
         {
-            _entry.Text = Value.ToString($"0.{new string('#', Range.Decimals)}", CultureInfo.CurrentCulture).TrimEnd('.', ',');
-            if (_slider is not null) _slider.Value = Value;
+            double value = Value;
+            var culture = CultureInfo.CurrentCulture;
+            // Keep the familiar compact fixed-decimal form where it round-trips exactly.
+            // Non-aligned endpoints (and very large doubles) need the exact representation.
+            string text = Math.Abs(value) < 1e16 ? value.ToString(_displayFormat, culture) : value.ToString("R", culture);
+            if (!TryParse(text, culture, out var displayed) || displayed != value)
+                text = value.ToString("R", culture);
+            if (_entry.Text != text) _entry.Text = text;
+            if (_slider is not null && _slider.Value != value) _slider.Value = value;
         }
-        finally { _updating = false; }
+        finally { _updating = wasUpdating; }
     }
 }

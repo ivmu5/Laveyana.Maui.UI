@@ -1,3 +1,4 @@
+using System.Globalization;
 using Laveyana.Maui.UI.Controls;
 using Laveyana.Maui.UI.Design;
 using Laveyana.Maui.UI.Navigation;
@@ -10,6 +11,137 @@ namespace Laveyana.Maui.UI.Tests;
 [TestFixture]
 public sealed class WorkspaceControlsTests
 {
+    [TestCase(10, 100, 25)]
+    [TestCase(-100, -10, -25)]
+    [TestCase(.04, .06, .06)]
+    public void NumberSliderSupportsRangesOutsideItsDefaultBounds(double minimum, double maximum, double initial)
+    {
+        var input = new UiNumberInput("Value", "", new(minimum, maximum, initial, .01, 1));
+        var slider = input.Children.OfType<Slider>().Single();
+        Assert.That(slider.Minimum, Is.EqualTo(minimum));
+        Assert.That(slider.Maximum, Is.EqualTo(maximum));
+        Assert.That(input.Value, Is.EqualTo(initial));
+        Assert.That(slider.Value, Is.EqualTo(initial));
+    }
+
+    [Test]
+    public void NumberBindablePropertyCoercesBeforePublishingAndReportsOnlyEffectiveChanges()
+    {
+        var input = new UiNumberInput("Value", "", new(0, .06, 0, .01, 1));
+        var changes = new List<double>();
+        input.ValueChanged += (_, value) => changes.Add(value);
+        input.SetValue(UiNumberInput.ValueProperty, .059);
+        Assert.That(input.Value, Is.EqualTo(.06));
+        input.SetValue(UiNumberInput.ValueProperty, 99d);
+        input.SetValue(UiNumberInput.ValueProperty, .061);
+        Assert.That(changes, Is.EqualTo(new[] { .06 }));
+        input.SetValue(UiNumberInput.ValueProperty, double.NaN);
+        Assert.That(input.Value, Is.Zero);
+        Assert.That(changes, Is.EqualTo(new[] { .06, 0d }));
+        Assert.That(input.Children.OfType<Slider>().Single().Value, Is.Zero);
+    }
+
+    [Test]
+    public void NumberTwoWayBindingRetainsEffectiveValueAndPropagatesValidUserEdits()
+    {
+        var input = new UiNumberInput("Value", "", new(0, 100, 50, .1, 1), showSlider: false);
+        var model = new NumberModel { Number = 25.04 };
+        input.SetBinding(UiNumberInput.ValueProperty, new Binding(nameof(NumberModel.Number), BindingMode.TwoWay, source: model));
+        Assert.That(input.Value, Is.EqualTo(25d));
+        var changes = new List<double>();
+        input.ValueChanged += (_, value) => changes.Add(value);
+        model.Number = 500;
+        Assert.That(input.Value, Is.EqualTo(100d));
+        Assert.That(changes, Is.EqualTo(new[] { 100d }));
+        var entry = input.Children.OfType<Entry>().Single();
+        entry.Text = "12.5";
+        input.Commit();
+        Assert.That(input.Value, Is.EqualTo(12.5));
+        Assert.That(model.Number, Is.EqualTo(12.5));
+        input.Commit(); // Completed followed by Unfocused must not publish twice.
+        Assert.That(changes, Is.EqualTo(new[] { 100d, 12.5 }));
+        model.Number = -10;
+        Assert.That(input.Value, Is.Zero);
+        Assert.That(changes, Is.EqualTo(new[] { 100d, 12.5, 0d }));
+    }
+
+    [TestCase("en-US")]
+    [TestCase("ru-RU")]
+    [TestCase("ar-EG")]
+    public void NumberTextAcceptsLocalizedAndAlternateDecimalSeparatorsWithoutLosingExactEndpoints(string cultureName)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(cultureName);
+            var input = new UiNumberInput("Value", "", new(-1.06, 1.06, 0, .1, 1), showSlider: false);
+            var entry = input.Children.OfType<Entry>().Single();
+            foreach (string text in new[] { "0.5", "0,5", .5.ToString("R", CultureInfo.CurrentCulture) })
+            {
+                entry.Text = text;
+                input.Commit();
+                Assert.That(input.Value, Is.EqualTo(.5), text);
+            }
+            input.Value = 1.06;
+            // An unaligned boundary must be represented exactly; commit must not shift it.
+            Assert.That(double.Parse(entry.Text!, NumberStyles.Float, CultureInfo.CurrentCulture), Is.EqualTo(1.06));
+            input.Commit();
+            Assert.That(input.Value, Is.EqualTo(1.06));
+            foreach (string invalid in new[] { "", "-", "1,2.3", "NaN", "Infinity", "1e9999", "1 000" })
+            {
+                entry.Text = invalid;
+                input.Commit();
+                Assert.That(input.Value, Is.EqualTo(1.06), invalid);
+            }
+            input.Value = 0;
+            entry.Text = "uncommitted";
+            input.Reset();
+            Assert.That(double.Parse(entry.Text!, CultureInfo.CurrentCulture), Is.Zero);
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Test]
+    public void NumberIncrementSaturatesOnOverflowAndDisabledInputCannotCommit()
+    {
+        var input = new UiNumberInput("Value", "", new(-100, 100, 0, double.MaxValue, 0), showSlider: false);
+        input.Increment(2);
+        Assert.That(input.Value, Is.EqualTo(100));
+        input.Increment(-2);
+        Assert.That(input.Value, Is.EqualTo(-100));
+        input.Increment(double.NaN);
+        Assert.That(input.Value, Is.EqualTo(-100));
+        var entry = input.Children.OfType<Entry>().Single();
+        input.IsEnabled = false;
+        entry.Text = "50";
+        input.Commit();
+        input.Reset();
+        input.Increment();
+        Assert.That(input.Value, Is.EqualTo(-100));
+        input.Value = 20;
+        Assert.That(input.Value, Is.EqualTo(20));
+        Assert.That(entry.Text, Is.EqualTo(20d.ToString(CultureInfo.CurrentCulture)));
+    }
+
+    [Test]
+    public void NumberEntrySupportsExtremeFiniteValuesWithoutAOverflowingSliderWidth()
+    {
+        var range = new UiNumberRange(-double.MaxValue, double.MaxValue, 0, 1, 2);
+        Assert.Throws<ArgumentException>(() => new UiNumberInput("Value", "", range));
+        var input = new UiNumberInput("Value", "", range, showSlider: false);
+        input.Value = double.MaxValue;
+        var entry = input.Children.OfType<Entry>().Single();
+        Assert.That(entry.Text!.Length, Is.LessThan(40));
+        input.Commit();
+        Assert.That(input.Value, Is.EqualTo(double.MaxValue));
+    }
+
+    private sealed class NumberModel : BindableObject
+    {
+        public static readonly BindableProperty NumberProperty = BindableProperty.Create(nameof(Number), typeof(double), typeof(NumberModel), 0d);
+        public double Number { get => (double)GetValue(NumberProperty); set => SetValue(NumberProperty, value); }
+    }
+
     [Test]
     public void ScopesApplyDistinctColorsAndTypographyToTheirControls()
     {
