@@ -74,8 +74,12 @@ public sealed record UiPropertyChange(string Name, object? Previous, object? Cur
 /// <summary>Contains one committed batch or an instruction to refresh from the current snapshot.</summary>
 public sealed class UiStateChangeSet
 {
-    internal UiStateChangeSet(UiStateSnapshot snapshot, UiPropertyChange[] changes, bool isInvalidation = false) =>
-        (Snapshot, Changes, IsInvalidation) = (snapshot, Array.AsReadOnly(changes), isInvalidation);
+    internal UiStateChangeSet(UiStateSnapshot snapshot, UiPropertyChange[] changes, bool isInvalidation = false,
+        bool isTransaction = false) =>
+        (Snapshot, Changes, IsInvalidation, IsTransaction) = (snapshot, Array.AsReadOnly(changes), isInvalidation, isTransaction);
+
+    // All participants of a RAM transaction are accepted before their notifications arrive.
+    internal bool IsTransaction { get; }
 
     /// <summary>Gets the committed snapshot for this notification.</summary>
     public UiStateSnapshot Snapshot { get; }

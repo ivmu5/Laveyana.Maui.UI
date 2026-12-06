@@ -6,6 +6,10 @@ namespace Laveyana.Maui.UI.State;
 
 internal sealed class ObservableStateCore : IObservableState
 {
+    [ThreadStatic] private static int _publicationDepth;
+    private static readonly PropertyChangedEventArgs InvalidationEvent = new(null);
+    internal static bool IsNestedPublication => _publicationDepth > 1;
+
     private readonly object _sender;
     private readonly UiStateOwner _owner;
     private PropertyChangedEventHandler? _propertyChanged;
@@ -117,9 +121,21 @@ internal sealed class ObservableStateCore : IObservableState
             backingField = value;
             return;
         }
+        // An init-only accessor has no generated rollback writer. Its immediate assignment
+        // can be restored by ref, but it cannot participate in a deferred batch.
+        if (_updates != 0 && !property.IsTransactionWritable &&
+            !EqualityComparer<T>.Default.Equals(property.Value, value))
+            throw new InvalidOperationException("An init-only observable property cannot be changed in a batch.");
+        T previous = backingField;
         if (!Assign(property, value)) return;
         backingField = value;
-        if (_updates == 0 && !_transaction) Commit();
+        if (_updates == 0 && !_transaction)
+        {
+            UiStateChangeSet? notification;
+            try { notification = PlanStandaloneCommit(); }
+            catch { backingField = previous; throw; }
+            CompleteCommit(notification);
+        }
     }
 
     private ObservableProperty<T> ResolveProperty<T>(UiKey<T> key) =>
@@ -212,7 +228,7 @@ internal sealed class ObservableStateCore : IObservableState
         try
         {
             foreach (var original in _original.Values) original.Restore();
-            _original.Clear();
+            ClearOriginals();
         }
         finally
         {
@@ -229,11 +245,28 @@ internal sealed class ObservableStateCore : IObservableState
         if (_updates == 0) Commit();
     }
 
-    private void Commit()
+    private void Commit() => CompleteCommit(PlanStandaloneCommit());
+
+    private UiStateChangeSet? PlanStandaloneCommit()
     {
-        var notification = PlanCommit();
+        try { return PlanCommit(); }
+        catch
+        {
+            RollbackTransaction();
+            throw;
+        }
+    }
+
+    private void CompleteCommit(UiStateChangeSet? notification)
+    {
         AcceptCommit(notification);
         if (notification is not null) Publish(notification);
+    }
+
+    private void ClearOriginals()
+    {
+        foreach (var original in _original.Values) original.Release();
+        _original.Clear();
     }
 
     internal UiStateChangeSet? PlanCommit()
@@ -242,35 +275,64 @@ internal sealed class ObservableStateCore : IObservableState
         _evaluating = true;
         try
         {
-            var changed = new HashSet<ObservableProperty>();
             foreach (var entry in _original)
-                if (entry.Value.HasChanged) changed.Add(entry.Key);
+                entry.Key.PlanChanged = entry.Value.HasChanged;
 
             foreach (var property in _computed)
             {
-                if (!_original.ContainsKey(property) && !property.Dependencies.Any(changed.Contains)) continue;
+                bool evaluate = _original.ContainsKey(property);
+                if (!evaluate)
+                {
+                    foreach (var dependency in property.Dependencies)
+                    {
+                        if (!dependency.PlanChanged) continue;
+                        evaluate = true;
+                        break;
+                    }
+                }
+                if (!evaluate) continue;
                 property.Recompute(trackChange: true);
-                if (_original.TryGetValue(property, out var original) && original.HasChanged) changed.Add(property);
-                else changed.Remove(property);
+                property.PlanChanged = _original.TryGetValue(property, out var original) && original.HasChanged;
             }
 
-            if (changed.Count == 0) return null;
+            int count = 0;
+            ObservableProperty? only = null;
+            foreach (var property in _original.Keys)
+            {
+                if (!property.PlanChanged) continue;
+                only = property;
+                count++;
+            }
+            if (count == 0) return null;
+
+            long revision = checked(_snapshot.Revision + 1);
+            // Common one-property commit: no temporary hash set, builder or full property scan.
+            if (count == 1)
+            {
+                var delta = _original[only!].Describe();
+                var single = new UiStateSnapshot(revision, _snapshot.Values.SetItem(only!.Key, delta.Current));
+                return new(single, [delta], isTransaction: _transaction);
+            }
 
             var values = _snapshot.Values.ToBuilder();
-            var deltas = new UiPropertyChange[changed.Count];
+            var deltas = new UiPropertyChange[count];
             int index = 0;
             foreach (var property in _properties.Values)
             {
-                if (!changed.Contains(property)) continue;
+                if (!property.PlanChanged) continue;
                 var delta = _original[property].Describe();
                 values[property.Key] = delta.Current;
                 deltas[index++] = delta;
             }
 
-            var snapshot = new UiStateSnapshot(checked(_snapshot.Revision + 1), values.ToImmutable());
-            return new(snapshot, deltas);
+            var snapshot = new UiStateSnapshot(revision, values.ToImmutable());
+            return new(snapshot, deltas, isTransaction: _transaction);
         }
-        finally { _evaluating = false; }
+        finally
+        {
+            foreach (var property in _original.Keys) property.PlanChanged = false;
+            _evaluating = false;
+        }
     }
 
     internal void AcceptCommit(UiStateChangeSet? notification)
@@ -288,11 +350,12 @@ internal sealed class ObservableStateCore : IObservableState
                 }
             }
         }
-        _original.Clear();
+        ClearOriginals();
     }
 
     internal void Publish(UiStateChangeSet notification)
     {
+        if (!_publishing && _propertyChanged is null && _subscriptions.Count == 0) return;
         if (_publications.Count == 64)
         {
             _publications.Clear();
@@ -303,6 +366,7 @@ internal sealed class ObservableStateCore : IObservableState
 
         List<Exception>? failures = null;
         _publishing = true;
+        _publicationDepth++;
         try
         {
             while (_publications.TryDequeue(out var next))
@@ -312,7 +376,7 @@ internal sealed class ObservableStateCore : IObservableState
                 if (_propertyChanged is { } propertyChanged)
                 {
                     var handlers = propertyChanged.GetInvocationList();
-                    if (next.IsInvalidation) Raise(handlers, new PropertyChangedEventArgs(null), ref failures);
+                    if (next.IsInvalidation) Raise(handlers, InvalidationEvent, ref failures);
                     else foreach (var change in next.Changes) Raise(handlers, _properties[change.Name].ChangeEvent, ref failures);
                 }
 
@@ -324,7 +388,7 @@ internal sealed class ObservableStateCore : IObservableState
                 }
             }
         }
-        finally { _publishing = false; }
+        finally { _publicationDepth--; _publishing = false; }
 
         if (failures is not null) throw new AggregateException(failures).Flatten();
     }

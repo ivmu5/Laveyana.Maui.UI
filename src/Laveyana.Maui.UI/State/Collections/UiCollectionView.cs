@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using Laveyana.Maui.UI.State.Generated;
 
 namespace Laveyana.Maui.UI.State.Collections;
 
@@ -11,7 +12,11 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     private readonly UiCollectionViewOptions<T> _options;
     private readonly CollectionNotifications<T> _notifications;
     private readonly HashSet<object> _dependencies;
-    private readonly Action<UiStateChangeSet> _observeItem;
+    private readonly Dictionary<UiCollectionEntryId, int> _sourcePositions = new();
+    private long _projectedSourceRevision;
+    private IObservableState? _singleDirty;
+    private bool _fullRefresh;
+    private bool _incrementalEligible;
     private readonly Dictionary<IObservableState, ItemSubscription> _items = new(ReferenceEqualityComparer.Instance);
     private UiCollectionEntry<T>[] _entries = [];
     private bool _refreshing;
@@ -25,7 +30,6 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _options = options ?? new();
         _dependencies = _options.Dependencies?.Capture() ?? [];
-        _observeItem = OnItemChanged;
         _source.VerifyAccess();
         VerifyCommittedSource();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.DetailLimit);
@@ -36,7 +40,11 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         _notifications = new(this, _options.Notifications);
         var sourceEntries = _source.CopyEntries();
         _entries = Project(sourceEntries);
-        try { ResetSubscriptions(sourceEntries); }
+        try
+        {
+            ResetSubscriptions(sourceEntries);
+            Reindex(sourceEntries, _source.Revision);
+        }
         catch
         {
             DisposeSubscriptions();
@@ -83,7 +91,13 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     public UiCollectionEntry<T> GetEntry(int index) => _entries[index];
 
     /// <summary>Gets the visible index of an entry, or -1 if it is filtered out or removed.</summary>
-    public int IndexOfEntry(UiCollectionEntryId id) => Array.FindIndex(_entries, entry => entry.Id == id);
+    public int IndexOfEntry(UiCollectionEntryId id)
+    {
+        var entries = _entries;
+        for (int i = 0; i < entries.Length; i++)
+            if (entries[i].Id == id) return i;
+        return -1;
+    }
 
     /// <summary>Captures the current entry order and item references of the view.</summary>
     public IReadOnlyList<UiCollectionEntry<T>> CaptureEntries() => Array.AsReadOnly(_entries);
@@ -102,13 +116,23 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         ObjectDisposedException.ThrowIf(_disposed, this);
         VerifyCommittedSource();
         if (_refreshing) throw new InvalidOperationException("The collection view is already refreshing.");
+        _fullRefresh = true;
+        RefreshPending();
+    }
+
+    private void RefreshPending()
+    {
         _refreshing = true;
         try
         {
             do
             {
                 _refreshPending = false;
-                RefreshOnce();
+                var dirty = _singleDirty;
+                bool full = _fullRefresh;
+                _singleDirty = null;
+                _fullRefresh = false;
+                RefreshOnce(full, dirty);
             }
             while (_refreshPending && !_disposed && !_source.IsUpdating && _options.Mode == UiCollectionViewMode.Live);
         }
@@ -123,6 +147,8 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         _source.VerifyAccess();
         _disposed = true;
         _refreshPending = false;
+        _singleDirty = null;
+        _sourcePositions.Clear();
         _source.BatchChanged -= OnSourceChanged;
         _source.EmptyBatchEnded -= OnEmptyBatchEnded;
         DisposeSubscriptions();
@@ -162,18 +188,25 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
             throw new InvalidOperationException("A view can only read the source after the active update commits.");
     }
 
-    private void RefreshOnce()
+    private void RefreshOnce(bool full, IObservableState? dirty)
     {
         UiCollectionEntry<T>[] next;
         IReadOnlyList<UiCollectionChange<T>>? changes;
         try
         {
-            next = Project(_source.CopyEntries());
-            changes = CollectionDiff<T>.Create(_entries, next, _options.DetailLimit);
+            if (full || dirty is null || !TryProjectSingle(dirty, out next, out changes))
+            {
+                long revision = _source.Revision;
+                var sourceEntries = _source.CopyEntries();
+                next = Project(sourceEntries);
+                changes = CollectionDiff<T>.Create(_entries, next, _options.DetailLimit);
+                Reindex(sourceEntries, revision);
+            }
         }
         catch
         {
             _refreshPending = true;
+            _fullRefresh = true;
             throw;
         }
 
@@ -181,6 +214,83 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         int previousCount = Count;
         _entries = next;
         _notifications.Publish(new(checked(++Revision), previousCount, Count, changes));
+    }
+
+    private void Reindex(UiCollectionEntry<T>[] entries, long revision)
+    {
+        _projectedSourceRevision = revision;
+        _sourcePositions.Clear();
+        _incrementalEligible = _dependencies.Count != 0 &&
+            _items.Keys.All(static item => item is IGeneratedObservableModel);
+        if (!_incrementalEligible) return;
+
+        foreach (var subscription in _items.Values) subscription.SourceIndex = -1;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            _sourcePositions.Add(entries[i].Id, i);
+            if (entries[i].Item is IObservableState state && _items.TryGetValue(state, out var subscription))
+                subscription.SourceIndex = subscription.SourceIndex == -1 ? i : -2;
+        }
+    }
+
+    private bool TryProjectSingle(IObservableState state, out UiCollectionEntry<T>[] next,
+        out IReadOnlyList<UiCollectionChange<T>>? changes)
+    {
+        next = _entries;
+        changes = [];
+        if (!_incrementalEligible || _source.Revision != _projectedSourceRevision ||
+            !_items.TryGetValue(state, out var subscription) || subscription.Count != 1 ||
+            subscription.SourceIndex < 0 || subscription.SourceIndex >= _source.Count)
+            return false;
+
+        var entry = _source.GetEntry(subscription.SourceIndex);
+        if (!ReferenceEquals(entry.Item, state)) return false;
+        int oldIndex = IndexOfEntry(entry.Id);
+        bool include = _options.Filter?.Invoke(entry.Item) ?? true;
+        if (!include)
+        {
+            if (oldIndex < 0) return true;
+            next = new UiCollectionEntry<T>[_entries.Length - 1];
+            Array.Copy(_entries, 0, next, 0, oldIndex);
+            Array.Copy(_entries, oldIndex + 1, next, oldIndex, next.Length - oldIndex);
+            changes = CollectionDiff<T>.Single(CollectionDiff<T>.Remove(oldIndex, [entry]));
+            return true;
+        }
+
+        // All other entries retain their previous relative order. Search the conceptual
+        // array without the changed occurrence, including source order as the stable tie-break.
+        int low = 0, high = _entries.Length - (oldIndex >= 0 ? 1 : 0);
+        while (low < high)
+        {
+            int middle = low + (high - low) / 2;
+            int actual = oldIndex >= 0 && middle >= oldIndex ? middle + 1 : middle;
+            var other = _entries[actual];
+            int comparison = _options.Sort?.Compare(other.Item, entry.Item) ?? 0;
+            if (comparison == 0)
+                comparison = _sourcePositions[other.Id].CompareTo(subscription.SourceIndex);
+            if (comparison < 0) low = middle + 1;
+            else high = middle;
+        }
+        int newIndex = low;
+        if (oldIndex == newIndex) return true;
+        if (oldIndex < 0)
+        {
+            next = new UiCollectionEntry<T>[_entries.Length + 1];
+            Array.Copy(_entries, 0, next, 0, newIndex);
+            Array.Copy(_entries, newIndex, next, newIndex + 1, _entries.Length - newIndex);
+            next[newIndex] = entry;
+            changes = CollectionDiff<T>.Single(CollectionDiff<T>.Add(newIndex, [entry]));
+            return true;
+        }
+
+        next = (UiCollectionEntry<T>[])_entries.Clone();
+        if (oldIndex < newIndex)
+            Array.Copy(_entries, oldIndex + 1, next, oldIndex, newIndex - oldIndex);
+        else
+            Array.Copy(_entries, newIndex, next, newIndex + 1, oldIndex - newIndex);
+        next[newIndex] = entry;
+        changes = CollectionDiff<T>.Single(CollectionDiff<T>.Move(oldIndex, newIndex, [entry]));
+        return true;
     }
 
     private UiCollectionEntry<T>[] Project(UiCollectionEntry<T>[] entries)
@@ -200,6 +310,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
             if (batch.IsReset) ResetSubscriptions(_source.CopyEntries());
             else ChangeSubscriptions(batch.Changes);
         }
+        _fullRefresh = true;
         Invalidate();
     }
 
@@ -222,7 +333,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         }
 
         foreach (var (state, count) in desired)
-            _items.Add(state, new(state.Subscribe(_observeItem, pendingCapacity: 1), count));
+            _items.Add(state, new(state.Subscribe(batch => OnItemChanged(state, batch), pendingCapacity: 1), count));
     }
 
     private void ChangeSubscriptions(IReadOnlyList<UiCollectionChange<T>> changes)
@@ -248,7 +359,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
             }
             else if (delta > 0)
             {
-                _items.Add(state, new(state.Subscribe(_observeItem, pendingCapacity: 1), delta));
+                _items.Add(state, new(state.Subscribe(batch => OnItemChanged(state, batch), pendingCapacity: 1), delta));
             }
         }
     }
@@ -259,12 +370,29 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         _items.Clear();
     }
 
-    private void OnItemChanged(UiStateChangeSet batch)
+    private void OnItemChanged(IObservableState state, UiStateChangeSet batch)
     {
         _source.VerifyAccess();
         if (_disposed) return;
-        if (batch.IsInvalidation || batch.Changes.Any(change => change.Key is { } key && _dependencies.Contains(key)))
-            Invalidate();
+        bool relevant = batch.IsInvalidation;
+        if (!relevant)
+        {
+            foreach (var change in batch.Changes)
+            {
+                if (change.Key is not { } key || !_dependencies.Contains(key)) continue;
+                relevant = true;
+                break;
+            }
+        }
+        if (!relevant) return;
+
+        // Transactions and nested publication may have changed other items whose notification
+        // has not arrived yet; a binary search would not be safe in that case.
+        if (batch.IsInvalidation || batch.IsTransaction || ObservableStateCore.IsNestedPublication ||
+            _refreshing || (_singleDirty is not null && !ReferenceEquals(_singleDirty, state)))
+            _fullRefresh = true;
+        else _singleDirty = state;
+        Invalidate();
     }
 
     private void Invalidate()
@@ -273,7 +401,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         if (_refreshing || _source.IsUpdating) return;
         if (_options.Mode == UiCollectionViewMode.Live)
         {
-            Refresh();
+            RefreshPending();
             return;
         }
 
@@ -299,7 +427,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     {
         _source.VerifyAccess();
         _scheduled = false;
-        if (!_disposed && _refreshPending && !_source.IsUpdating) Refresh();
+        if (!_disposed && _refreshPending && !_source.IsUpdating) RefreshPending();
     }
 
     private void OnEmptyBatchEnded()
@@ -311,5 +439,6 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     {
         internal IUiStateSubscription Handle { get; } = handle;
         internal int Count { get; set; } = count;
+        internal int SourceIndex { get; set; } = -1;
     }
 }

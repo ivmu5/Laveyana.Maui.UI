@@ -9,6 +9,7 @@ internal abstract class ObservableProperty(ObservableStateCore owner, string nam
     internal PropertyChangedEventArgs ChangeEvent { get; } = new(name);
     internal string Name => ChangeEvent.PropertyName!;
     internal ObservableProperty[] Dependencies { get; } = dependencies;
+    internal bool PlanChanged;
     internal abstract object Key { get; }
     internal abstract object? BoxedValue { get; }
     internal abstract OriginalValue CaptureOriginal();
@@ -18,6 +19,7 @@ internal abstract class ObservableProperty(ObservableStateCore owner, string nam
 internal sealed class ObservableProperty<T>(ObservableStateCore owner, UiKey<T> key, T value, Func<T>? compute,
     ObservableProperty[] dependencies, Action<object, T>? write = null) : ObservableProperty(owner, key.Name, dependencies)
 {
+    private OriginalValue<T>? _original;
     internal T Value { get; set; } = value;
     internal bool IsComputed => compute is not null;
     internal bool IsTransactionWritable => write is not null;
@@ -25,7 +27,12 @@ internal sealed class ObservableProperty<T>(ObservableStateCore owner, UiKey<T> 
     internal override object Key => key;
     internal override object? BoxedValue => Value;
 
-    internal override OriginalValue CaptureOriginal() => new OriginalValue<T>(this, Value);
+    internal override OriginalValue CaptureOriginal()
+    {
+        var original = _original ??= new(this);
+        original.Capture(Value);
+        return original;
+    }
 
     internal void Write(T next) => write!(Owner.Sender, next);
 
@@ -48,11 +55,16 @@ internal abstract class OriginalValue
     internal abstract bool HasChanged { get; }
     internal abstract UiPropertyChange Describe();
     internal abstract void Restore();
+    internal abstract void Release();
 }
 
-internal sealed class OriginalValue<T>(ObservableProperty<T> property, T original) : OriginalValue
+internal sealed class OriginalValue<T>(ObservableProperty<T> property) : OriginalValue
 {
-    internal override bool HasChanged => !EqualityComparer<T>.Default.Equals(original, property.Value);
-    internal override UiPropertyChange Describe() => new UiPropertyChange(property.Name, original, property.Value) { Key = property.DeclaredKey };
-    internal override void Restore() => property.Restore(original);
+    private T _original = default!;
+    internal void Capture(T value) => _original = value;
+    internal override bool HasChanged => !EqualityComparer<T>.Default.Equals(_original, property.Value);
+    internal override UiPropertyChange Describe() => new UiPropertyChange(property.Name, _original, property.Value) { Key = property.DeclaredKey };
+    internal override void Restore() => property.Restore(_original);
+    // Keep the reusable record but never retain the previous reference after commit or rollback.
+    internal override void Release() => _original = default!;
 }
