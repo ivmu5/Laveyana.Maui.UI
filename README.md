@@ -355,6 +355,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Numeric input (R05)](docs/v1-number-input.md) defines exact range bounds, bindable coercion and localized editing.
 
+[Local projection updates (R06)](docs/v1-collection-pages.md) documents immutable pages and indexed single-item updates.
+
 [State and collections performance (S05)](docs/v1-state-collections-performance.md) describes the incremental projection path, commit allocation reductions and rollback semantics.
 
 [Page-owned workspace sections and lifecycle (S06)](docs/v1-workspace-lifecycle.md) documents adaptive page sections, visibility-aware activities and retention dependencies.
