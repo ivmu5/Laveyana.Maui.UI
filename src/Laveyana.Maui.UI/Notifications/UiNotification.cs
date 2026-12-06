@@ -71,6 +71,19 @@ public sealed class UiNotification
     public bool IsDismissed => Removed || Removing;
     /// <summary>Gets the retention priority of this card.</summary>
     public UiNotificationPriority Priority { get; private set; }
+    internal NotificationAccumulation? Accumulation { get; set; }
+
+    /// <summary>Gets the number of events accepted by this accumulating card, or zero for other cards.</summary>
+    public long AccumulatedCount => Accumulation?.Count ?? 0;
+
+    internal void RefreshAccumulation(string title, string message, UiNotificationPriority priority)
+    {
+        if ((int)priority > (int)Priority) Priority = priority;
+        if (_title.Text != title) _title.Text = title;
+        if (_message.Text != message) _message.Text = message;
+        RefreshMiniLabel();
+        ScheduleExpiry();
+    }
 
     internal UiNotification(UiNotificationHost owner, string title, string message, bool running,
         UiNotificationPriority priority = UiNotificationPriority.Normal)

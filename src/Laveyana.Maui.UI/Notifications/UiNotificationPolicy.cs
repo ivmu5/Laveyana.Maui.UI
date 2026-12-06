@@ -20,6 +20,8 @@ public sealed class UiNotificationPolicy
     public int MaximumRunning { get; init; } = 32;
     /// <summary>Maximum ordinary completed cards.</summary>
     public int MaximumTransient { get; init; } = 4;
+    /// <summary>Maximum recent item lines kept per accumulating transient card. Older events remain included in its total.</summary>
+    public int MaximumAccumulatedItems { get; init; } = 8;
     /// <summary>Maximum retained results in split flow.</summary>
     public int MaximumRetained { get; init; } = 8;
     /// <summary>Maximum retained results without a separate operation rail.</summary>
@@ -31,6 +33,8 @@ public sealed class UiNotificationPolicy
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumRunning);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumTransient);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaximumAccumulatedItems, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaximumAccumulatedItems, 128);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumRetained);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumRetainedWithoutRail);
         ArgumentOutOfRangeException.ThrowIfLessThan(ProgressFramesPerSecond, 1);

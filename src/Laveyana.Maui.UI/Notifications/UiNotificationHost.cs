@@ -304,6 +304,42 @@ public sealed partial class UiNotificationHost : IDisposable
         }
     }
 
+    /// <summary>Appends an event to a live transient card with the same explicit key, or admits a new card.</summary>
+    /// <remarks>Use on the owning UI thread. Keys are ordinal and scoped to this host, not inferred from titles.
+    /// Each call represents one event (including repeated item text). The newest title is used, priority can
+    /// only increase, and the expiry is restarted subject to hover and presentation pause. A closing card is
+    /// never revived. Only the configured number of recent lines is retained; this is not a durable event log.</remarks>
+    public bool TryAppendNotification(string key, string title, string item,
+        [NotNullWhen(true)] out UiNotification? notification,
+        UiNotificationPriority priority = UiNotificationPriority.Normal)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item);
+        if (!Enum.IsDefined(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
+        notification = null;
+        // The number of candidates is already bounded by the host policy. Keeping
+        // the key on its card avoids a separate registry retaining dismissed cards.
+        foreach (var existing in _notifications)
+        {
+            if (existing.IsDismissed || existing.Accumulation is not { } batch ||
+                !string.Equals(batch.Key, key, StringComparison.Ordinal)) continue;
+            batch.Append(item);
+            existing.RefreshAccumulation(batch.FormatTitle(title), batch.FormatMessage(), priority);
+            notification = existing;
+            return true;
+        }
+
+        var accumulation = new NotificationAccumulation(key, Style.Policy.MaximumAccumulatedItems);
+        accumulation.Append(item);
+        if (!TryShowNotification(accumulation.FormatTitle(title), accumulation.FormatMessage(),
+            out var created, priority: priority)) return false;
+        created.Accumulation = accumulation;
+        notification = created;
+        return true;
+    }
+
     /// <summary>Positions the compact operation rail inside the window's reserved right-hand zone.</summary>
     public void SetCompactRailInset(double rightInset)
     {
