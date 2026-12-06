@@ -45,3 +45,7 @@ Native Destroying requests shutdown but the platform need not wait for async
 cleanup. Application-owned jobs, external resources and uncooperative callbacks
 remain the responsibility of their owners. Overlay's internal fault isolation
 is R04; this change isolates the workspace-level teardown steps.
+
+## Explicit window ownership
+
+Use `UiWorkspaceFactory.AttachOwned(window, existingWindowScope, owner)` when the application must join its own long-running operations before workspace teardown. Transfer an active, exclusive `UiScopeKind.Window` scope. The workspace uses that exact scope and does not subscribe to native `Window.Destroying`. Register an owner shutdown handler, stop and join application work, then await `workspace.DisposeAsync()` in a finally path before releasing the application/session scope. Do not independently close the transferred scope while the workspace is still attached. The normal `Attach` path continues to create and automatically close its own child scope.
