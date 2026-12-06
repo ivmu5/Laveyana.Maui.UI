@@ -1,3 +1,5 @@
+using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.Input;
 using Laveyana.Maui.UI.State;
 using Laveyana.Maui.UI.Navigation;
 using Laveyana.Maui.UI.State.Collections;
@@ -54,10 +56,13 @@ await using var navigation = new UiNavigationScope(new PackagePresenter());
 var track = new UiPageKey<int>("track");
 await navigation.NavigateAsync(track.At(1));
 await navigation.NavigateAsync(track.At(2));
-await navigation.BackAsync();
-Require(navigation.Snapshot.Current?.Page.Get(track) == 1 && navigation.CanGoForward,
-    "The packaged navigation scope did not retain the forward entry.");
-Console.WriteLine("The packaged observable and navigation APIs passed their behavioral checks.");
+var input = new UiInputRouter(new PackageDispatcher());
+using var pageInput = input.RegisterNavigation(UiInputLayer.PageScope, navigation);
+Require(input.Resolve(UiInputGesture.MouseBack) == UiInputAction.Back, "The packaged mouse Back binding was not available.");
+var back = await input.RouteAsync(new(UiInputAction.Back, UiInputSource.Mouse));
+Require(back.Status == UiInputStatus.Handled && navigation.Snapshot.Current?.Page.Get(track) == 1 && navigation.CanGoForward,
+    "The packaged input router did not navigate back and retain the forward entry.");
+Console.WriteLine("The packaged observable, navigation, and input APIs passed their behavioral checks.");
 
 static void Require(bool condition, string message)
 {
@@ -104,4 +109,10 @@ internal sealed class PackagePresenter : IUiNavigationPresenter, IUiNavigationAc
     public ValueTask RollbackAsync() => ValueTask.CompletedTask;
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+internal sealed class PackageDispatcher : IUiDispatcher
+{
+    public bool IsDispatchRequired => false;
+    public bool TryDispatch(Action callback) { callback(); return true; }
 }
