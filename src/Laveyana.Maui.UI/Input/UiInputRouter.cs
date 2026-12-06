@@ -47,6 +47,8 @@ public enum UiInputSource
     SystemBack,
     /// <summary>A completed predictive Back gesture.</summary>
     PredictiveBack,
+    /// <summary>A recognized command from another device or integration.</summary>
+    ExternalDevice,
 }
 
 /// <summary>Identifies a standard physical binding that can be remapped per window.</summary>
@@ -126,9 +128,16 @@ public sealed class UiInputRouter
     {
         lock (_gate)
         {
-            if (_service is not null) throw new InvalidOperationException("The input router already belongs to a navigation service.");
+            if (_service is not null || _targets.Any(target => target.ScopeRoute))
+                throw new InvalidOperationException("Attach a router before registering independent navigation routes.");
             _service = service;
         }
+    }
+
+    internal void DetachService(UiNavigationService service)
+    {
+        lock (_gate)
+            if (ReferenceEquals(_service, service)) _service = null;
     }
 
     /// <summary>Creates a window router with standard or app-supplied gesture bindings.</summary>
@@ -156,35 +165,44 @@ public sealed class UiInputRouter
     public IDisposable Register(UiInputLayer layer, Func<UiInputRequest, CancellationToken, ValueTask<UiInputOutcome>> handler)
         => RegisterCore(layer, handler, priority: 0);
 
-    private IDisposable RegisterCore(UiInputLayer layer, Func<UiInputRequest, CancellationToken, ValueTask<UiInputOutcome>> handler, int priority)
+    private IDisposable RegisterCore(UiInputLayer layer, Func<UiInputRequest, CancellationToken, ValueTask<UiInputOutcome>> handler, int priority,
+        bool scopeRoute = false, bool managed = false)
     {
         if (!Enum.IsDefined(layer)) throw new ArgumentOutOfRangeException(nameof(layer));
         ArgumentNullException.ThrowIfNull(handler);
-        var target = new Target(this, layer, handler, priority);
-        lock (_gate) _targets.Add(target);
+        var target = new Target(this, layer, handler, priority, scopeRoute);
+        lock (_gate)
+        {
+            if (scopeRoute && (_service is not null) != managed)
+                throw new InvalidOperationException("Register managed navigation scopes through UiNavigationService.");
+            _targets.Add(target);
+        }
         return target;
     }
 
     /// <summary>Routes history, temporary-page cancellation, and refresh to an optionally selected scope.</summary>
     public IDisposable RegisterNavigation(UiInputLayer layer, UiNavigationScope scope, Func<bool>? isSelected = null)
     {
-        return RegisterNavigationCore(layer, scope, isSelected, 0);
+        return RegisterNavigationCore(layer, scope, isSelected, 0, managed: false);
     }
 
-    internal IDisposable RegisterNavigationCore(UiInputLayer layer, UiNavigationScope scope, Func<bool>? isSelected, int priority)
+    internal IDisposable RegisterNavigationCore(UiInputLayer layer, UiNavigationScope scope, Func<bool>? isSelected, int priority, bool managed = true)
     {
         ArgumentNullException.ThrowIfNull(scope);
         return RegisterCore(layer, (input, token) => scope.IsClosing || isSelected?.Invoke() == false
             ? ValueTask.FromResult(default(UiInputOutcome))
-            : NavigateAsync(scope, input.Action, guardDeparture: layer == UiInputLayer.NestedScope, token), priority);
+            : NavigateAsync(scope, input.Action, guardDeparture: layer == UiInputLayer.NestedScope, token), priority, scopeRoute: true, managed: managed);
     }
 
     /// <summary>Routes explicit Home and exhausted Back requests to the configured home address.</summary>
-    public IDisposable RegisterHome(UiNavigationScope scope)
+    public IDisposable RegisterHome(UiNavigationScope scope) => RegisterHomeCore(scope, managed: false);
+
+    internal IDisposable RegisterHomeCore(UiNavigationScope scope, bool managed = true)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        return Register(UiInputLayer.Home, async (input, token) => input.Action is UiInputAction.Back or UiInputAction.Home
-            ? FromNavigation(await scope.ExecuteRoutedAsync(UiInputAction.Home, token).ConfigureAwait(false)) : default);
+        return RegisterCore(UiInputLayer.Home, async (input, token) => input.Action is UiInputAction.Back or UiInputAction.Home
+            ? FromNavigation(await scope.ExecuteRoutedAsync(UiInputAction.Home, token).ConfigureAwait(false)) : default,
+            priority: 0, scopeRoute: true, managed: managed);
     }
 
     /// <summary>Offers an input to each active layer until a target handles, cancels, or fails it.</summary>
@@ -193,12 +211,12 @@ public sealed class UiInputRouter
             : RouteCoreAsync(input, cancellationToken);
 
     internal async ValueTask<UiInputOutcome> RouteCoreAsync(UiInputRequest input, CancellationToken cancellationToken,
-        UiInputLayer through = UiInputLayer.Platform)
+        UiInputLayer through = UiInputLayer.Platform, Func<UiInputOutcome?>? validate = null)
     {
         if (!Enum.IsDefined(input.Action) || !Enum.IsDefined(input.Source) ||
             input.Gesture is { } gesture && !Enum.IsDefined(gesture)) throw new ArgumentOutOfRangeException(nameof(input));
         Target[] targets;
-        lock (_gate) targets = _targets.AsEnumerable().Reverse().Where(target => target.Layer <= through)
+        lock (_gate) targets = _targets.AsEnumerable().Reverse().Where(target => (int)target.Layer <= (int)through)
             .OrderBy(target => target.Layer).ThenByDescending(target => target.Priority).ToArray();
         try
         {
@@ -208,11 +226,18 @@ public sealed class UiInputRouter
                 ValueTask<UiInputOutcome> result = default;
                 await Owner.InvokeAsync(() =>
                 {
-                    if (target.Active) result = target.Handler(input, cancellationToken);
+                    if (validate?.Invoke() is { } stale) result = ValueTask.FromResult(stale);
+                    else if (target.Active) result = target.Handler(input, cancellationToken);
                 }, cancellationToken).ConfigureAwait(false);
                 var outcome = await result.ConfigureAwait(false);
                 if (outcome.Status != UiInputStatus.NotHandled) return outcome;
                 cancellationToken.ThrowIfCancellationRequested();
+            }
+            if (validate is not null)
+            {
+                UiInputOutcome? stale = null;
+                await Owner.InvokeAsync(() => stale = validate(), cancellationToken).ConfigureAwait(false);
+                if (stale is { } invalid) return invalid;
             }
             return default;
         }
@@ -234,6 +259,7 @@ public sealed class UiInputRouter
         var departure = action switch
         {
             UiInputAction.Back => UiNavigationAction.Back,
+            UiInputAction.Forward => UiNavigationAction.Forward,
             UiInputAction.Home => UiNavigationAction.Home,
             _ => (UiNavigationAction?)null,
         };
@@ -250,11 +276,12 @@ public sealed class UiInputRouter
         }, outcome.Error) { Navigation = outcome };
 
     private sealed class Target(UiInputRouter owner, UiInputLayer layer,
-        Func<UiInputRequest, CancellationToken, ValueTask<UiInputOutcome>> handler, int priority) : IDisposable
+        Func<UiInputRequest, CancellationToken, ValueTask<UiInputOutcome>> handler, int priority, bool scopeRoute) : IDisposable
     {
         private int _disposed;
         internal UiInputLayer Layer { get; } = layer;
         internal int Priority { get; } = priority;
+        internal bool ScopeRoute { get; } = scopeRoute;
         internal Func<UiInputRequest, CancellationToken, ValueTask<UiInputOutcome>> Handler { get; } = handler;
         internal bool Active => Volatile.Read(ref _disposed) == 0;
 

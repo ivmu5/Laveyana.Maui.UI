@@ -334,11 +334,17 @@ public sealed class UiNavigationScope : IAsyncDisposable
 
         if (outcome.Status == UiNavigationStatus.Applied && deferred is { } request)
         {
-            var followUp = await ExecuteOperationAsync(UiNavigationAction.Navigate,
-                before => _history.Navigate(before, request.Page, request.Reuse),
-                UiNavigationStatus.Unchanged, cancellationToken, expected: outcome.Snapshot, allowDeferred: false)
-                .ConfigureAwait(false);
-            if (followUp.Error is { } error) LastCallbackError = error;
+            try
+            {
+                Task<UiNavigationOutcome> Follow(CancellationToken token) => ExecuteOperationAsync(UiNavigationAction.Navigate,
+                    before => _history.Navigate(before, request.Page, request.Reuse),
+                    UiNavigationStatus.Unchanged, token, expected: outcome.Snapshot, allowDeferred: false);
+                var followUp = await (_service is { } service
+                    ? service.ExecuteDeferredAsync(this, Follow, cancellationToken) : Follow(cancellationToken)).ConfigureAwait(false);
+                if (followUp.Error is { } error) LastCallbackError = error;
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception failure) { LastCallbackError = Error("navigation.deferred", failure); }
         }
         return outcome;
     }
@@ -369,7 +375,8 @@ public sealed class UiNavigationScope : IAsyncDisposable
             try
             {
                 token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(before, Snapshot)) return new(UiNavigationStatus.Superseded, Snapshot);
+                if (!ReferenceEquals(before, Snapshot) || _service is { } service &&
+                    !await service.IsPathCurrentAsync(token).ConfigureAwait(false)) return new(UiNavigationStatus.Superseded, Snapshot);
 
                 try { await activation.ApplyAsync(token).ConfigureAwait(false); }
                 catch (Exception failure)

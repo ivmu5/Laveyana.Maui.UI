@@ -25,9 +25,11 @@ await navigation.ExecuteAsync(new(UiInputAction.Navigate,
 
 A named child is registered using CreateScope(key, presenter, isSelected, options,
 parent). Its pure selection predicate runs on the window owner and includes its
-parent's selection; inactive scopes do not handle automatic input. Active routes
-visit deepest scopes first, then root; equal-depth siblings use registration order
-(newest first). Explicit targets require an active scope. For initialization of
+parent's selection; inactive scopes do not handle automatic input. One active path
+is captured per command: deepest selected scope, then its ancestors and root.
+Equal-depth siblings use registration order (newest first). Selection is checked
+again before committing or falling through; a changed path supersedes the request.
+Explicit targets require membership in that path. For initialization of
 inactive views, prepare data rather than navigating their presenters. Managed tabs
 can use the UiNavigationTabs(service, key, presenter, isSelected, parent) overload.
 
@@ -60,7 +62,7 @@ cooperate with cancellation. UiWorkspaceWindow.UseNavigation owns this lifetime
 and joins it before detaching its visual tree.
 
 Source/gesture remain available to transient input handlers. Platform fallback for
-native Android Back is still provided by the adapter. Custom raw routers, direct
+native Android Back is still provided by the adapter. Unhandled mouse Back and Escape no longer trigger Android's native exit fallback. Custom raw routers, direct
 presenter calls and custom dispatchers that suppress execution-context flow are
 not governed by this service. Do not mix managed and manually registered standalone
 scope routes on one window. Fluent configuration in MauiProgram, configurable

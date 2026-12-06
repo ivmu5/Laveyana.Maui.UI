@@ -55,7 +55,7 @@ public sealed class UiNavigationService : IAsyncDisposable
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IDisposable _rootRoute, _homeRoute;
     private readonly CancellationTokenRegistration _ownerStopping;
-    private bool _pumping, _closing;
+    private bool _pumping, _executing, _closing, _ready;
     private Task? _shutdown;
     private long _order;
 
@@ -69,11 +69,28 @@ public sealed class UiNavigationService : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.Capacity);
         VerifyOwner();
         _stopping = _stop.Token;
-        Root.AttachService(this);
         Input.AttachService(this);
-        _rootRoute = Input.RegisterNavigationCore(UiInputLayer.PageScope, Root, null, 0);
-        _homeRoute = Input.RegisterHome(Root);
+        IDisposable? rootRoute = null, homeRoute = null;
+        try
+        {
+            _rootRoute = rootRoute = Input.RegisterNavigationCore(UiInputLayer.PageScope, Root, null, 0);
+            _homeRoute = homeRoute = Input.RegisterHomeCore(Root);
+            Root.AttachService(this);
+        }
+        catch
+        {
+            homeRoute?.Dispose();
+            rootRoute?.Dispose();
+            Input.DetachService(this);
+            _stop.Dispose();
+            throw;
+        }
         _ownerStopping = ownerStopping.Register(static state => ((UiNavigationService)state!).RequestStop(), this);
+        lock (_gate)
+        {
+            _ready = true;
+            if (_closing) _ownerStopping.Unregister();
+        }
     }
 
     /// <summary>Gets the same input router used by native adapters, controls and overlay targets.</summary>
@@ -83,7 +100,7 @@ public sealed class UiNavigationService : IAsyncDisposable
     /// <summary>Gets the most recent shutdown failure, if any.</summary>
     public UiError? LastError { get; private set; }
     /// <summary>Gets the number of admitted commands waiting or executing.</summary>
-    public int OutstandingCount { get { lock (_gate) return _queue.Count + (_pumping ? 1 : 0); } }
+    public int OutstandingCount { get { lock (_gate) return _queue.Count + (_executing ? 1 : 0); } }
 
     internal static bool InCommand => Current.Value?.Active == true;
     internal bool IsExecuting => ReferenceEquals(Current.Value?.Service, this);
@@ -107,7 +124,7 @@ public sealed class UiNavigationService : IAsyncDisposable
             var scope = (owner?.Scope ?? Root).CreateChildCore(presenter, options);
             scope.AttachService(this);
             var node = new Node(key, scope, owner, isSelected, ++_order);
-            node.Route = Input.RegisterNavigationCore(UiInputLayer.NestedScope, scope, node.IsSelected, node.Depth);
+            node.Route = Input.RegisterNavigationCore(UiInputLayer.NestedScope, scope, () => ActivePath.Contains(node), node.Depth);
             _nodes.Add(key, node);
             return scope;
         }
@@ -183,12 +200,13 @@ public sealed class UiNavigationService : IAsyncDisposable
         {
             var through = command.Source is UiInputSource.SystemBack or UiInputSource.PredictiveBack
                 ? UiInputLayer.Platform : UiInputLayer.Home;
-            var routed = await Input.RouteCoreAsync(input, token, through).ConfigureAwait(false);
+            var routed = await Input.RouteCoreAsync(input, token, through, ValidatePath).ConfigureAwait(false);
             return FromInput(routed, Root, relative);
         }
 
         UiNavigationScope? target = null;
-        await Input.Owner.InvokeAsync(() => target = Resolve(command.Target), token).ConfigureAwait(false);
+        // The command captured one active path when it began executing.
+        target = Resolve(command.Target);
         if (target is null) return new(UiNavigationStatus.NotHandled, Root.Snapshot);
         var scope = target;
         return await ExecuteScopeCoreAsync(scope, input,
@@ -200,57 +218,75 @@ public sealed class UiNavigationService : IAsyncDisposable
         Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token)
     {
         if (scope.IsClosing) return new(UiNavigationStatus.Cancelled, scope.Snapshot);
-        Node[] descendants = [];
-        bool active = false;
-        await Input.Owner.InvokeAsync(() =>
+        var path = ActivePath;
+        if (!IsOnPath(scope, path)) return new(UiNavigationStatus.Rejected, scope.Snapshot);
+        var preflight = await Input.RouteCoreAsync(input, token, UiInputLayer.Focus, ValidatePath).ConfigureAwait(false);
+        if (preflight.Status != UiInputStatus.NotHandled)
         {
-            Node[] nodes;
-            lock (_gate) nodes = _nodes.Values.ToArray();
-            active = ReferenceEquals(scope, Root) || nodes.Any(node => ReferenceEquals(node.Scope, scope) && node.IsSelected());
-            if (active && input.Action is not (UiInputAction.Refresh or UiInputAction.Cancel or UiInputAction.Start))
-                descendants = nodes.Where(node => node.IsSelected() && node.IsDescendantOf(scope, Root))
-                    .OrderByDescending(node => node.Depth).ThenByDescending(node => node.Order).ToArray();
-        }, token).ConfigureAwait(false);
-        if (!active) return new(UiNavigationStatus.Rejected, scope.Snapshot);
-
-        var preflight = await Input.RouteCoreAsync(input, token, UiInputLayer.Focus).ConfigureAwait(false);
-        if (preflight.Status != UiInputStatus.NotHandled) return FromInput(preflight, scope, IsRelative(input.Action));
-        foreach (var node in descendants)
-        {
-            if (node.Scope.IsClosing) continue;
-            var departure = await node.Scope.ConfirmDepartureAsync(ToNavigation(input.Action), token).ConfigureAwait(false);
-            if (departure.Status != UiNavigationStatus.NotHandled) return departure;
+            if (!IsRelative(input.Action) && preflight.Status == UiInputStatus.Handled)
+                return new(UiNavigationStatus.Rejected, scope.Snapshot, preflight.Error);
+            return FromInput(preflight, scope, IsRelative(input.Action));
         }
-
-        // A confirmation can change selection without a history commit. Re-evaluate the target before applying.
-        await Input.Owner.InvokeAsync(() =>
+        if (input.Action is not (UiInputAction.Refresh or UiInputAction.Cancel or UiInputAction.Start))
         {
-            Node[] nodes;
-            lock (_gate) nodes = _nodes.Values.ToArray();
-            active = ReferenceEquals(scope, Root) || nodes.Any(node => ReferenceEquals(node.Scope, scope) && node.IsSelected());
-            if (active && input.Action is not (UiInputAction.Refresh or UiInputAction.Cancel or UiInputAction.Start))
+            foreach (var node in path)
             {
-                var now = nodes.Where(node => node.IsSelected() && node.IsDescendantOf(scope, Root))
-                    .OrderByDescending(node => node.Depth).ThenByDescending(node => node.Order);
-                active = now.SequenceEqual(descendants);
+                if (!node.IsDescendantOf(scope, Root)) continue;
+                if (!await IsPathCurrentAsync(token).ConfigureAwait(false))
+                    return new(UiNavigationStatus.Superseded, scope.Snapshot);
+                var departure = await node.Scope.ConfirmDepartureAsync(ToNavigation(input.Action), token).ConfigureAwait(false);
+                if (departure.Status != UiNavigationStatus.NotHandled) return departure;
             }
-        }, token).ConfigureAwait(false);
-        if (!active) return new(UiNavigationStatus.Superseded, scope.Snapshot);
+        }
+        if (!await IsPathCurrentAsync(token).ConfigureAwait(false))
+            return new(UiNavigationStatus.Superseded, scope.Snapshot);
         return await execute(token).ConfigureAwait(false);
     }
 
-    private UiNavigationScope? Resolve(UiNavigationTarget target)
+    private Node[] ActivePath => Current.Value?.Path ?? [];
+
+    private bool IsOnPath(UiNavigationScope scope, Node[] path) =>
+        ReferenceEquals(scope, Root) || path.Any(node => ReferenceEquals(node.Scope, scope));
+
+    // Evaluated only on the owning dispatcher. Select one branch; never fall through into an unrelated sibling.
+    private Node[] CapturePath()
     {
         Node[] nodes;
         lock (_gate) nodes = _nodes.Values.ToArray();
-        return target.Mode switch
-        {
-            UiNavigationTargetMode.Root => Root,
-            UiNavigationTargetMode.Explicit => nodes.FirstOrDefault(node => node.Key == target.Key && node.IsSelected())?.Scope,
-            _ => nodes.Where(node => node.IsSelected()).OrderByDescending(node => node.Depth)
-                .ThenByDescending(node => node.Order).FirstOrDefault()?.Scope ?? Root,
-        };
+        var selected = nodes.Where(node => node.IsSelected()).OrderByDescending(node => node.Depth)
+            .ThenByDescending(node => node.Order).FirstOrDefault();
+        if (selected is null) return [];
+        var path = new Node[selected.Depth];
+        for (int i = 0; i < path.Length; i++, selected = selected!.Parent) path[i] = selected!;
+        return path;
     }
+
+    private UiInputOutcome? ValidatePath() => CapturePath().SequenceEqual(ActivePath) ? null
+        : UiInputRouter.FromNavigation(new(UiNavigationStatus.Superseded, Root.Snapshot));
+
+    internal async ValueTask<bool> IsPathCurrentAsync(CancellationToken token)
+    {
+        bool valid = false;
+        await Input.Owner.InvokeAsync(() => valid = ValidatePath() is null, token).ConfigureAwait(false);
+        return valid;
+    }
+
+    internal async Task<UiNavigationOutcome> ExecuteDeferredAsync(UiNavigationScope scope,
+        Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token)
+    {
+        // The original commit can legitimately change the selected branch. A deferred command is a
+        // new route inside the current admission; capture its new path and re-run transient guards.
+        var frame = Current.Value!;
+        await Input.Owner.InvokeAsync(() => frame.Path = CapturePath(), token).ConfigureAwait(false);
+        return await ExecuteScopeCoreAsync(scope, new(UiInputAction.Navigate), execute, token).ConfigureAwait(false);
+    }
+
+    private UiNavigationScope? Resolve(UiNavigationTarget target) => target.Mode switch
+    {
+        UiNavigationTargetMode.Root => Root,
+        UiNavigationTargetMode.Explicit => ActivePath.FirstOrDefault(node => node.Key == target.Key)?.Scope,
+        _ => ActivePath.FirstOrDefault()?.Scope ?? Root,
+    };
 
     private static bool IsRelative(UiInputAction action) =>
         action is UiInputAction.Back or UiInputAction.Forward or UiInputAction.Home or UiInputAction.Cancel or UiInputAction.Refresh;
@@ -324,6 +360,7 @@ public sealed class UiNavigationService : IAsyncDisposable
         lock (_gate)
         {
             if (_closing || token.IsCancellationRequested) return new(UiNavigationStatus.Cancelled, Root.Snapshot);
+            if (!_ready) return new(UiNavigationStatus.Failed, Root.Snapshot, new("navigation.initializing", "Configure the service before submitting commands."));
             if (_options.SupersedePendingNavigations && supersede is not null && _queue.Count > 0 &&
                 _queue[^1].Supersede == supersede)
             {
@@ -332,7 +369,7 @@ public sealed class UiNavigationService : IAsyncDisposable
             }
             else
             {
-                if (_queue.Count + (_pumping ? 1 : 0) >= _options.Capacity)
+                if (_queue.Count + (_executing ? 1 : 0) >= _options.Capacity)
                     return new(UiNavigationStatus.Failed, Root.Snapshot,
                         new("navigation.capacity", "The window navigation queue is full."));
                 _queue.Add(pending);
@@ -366,30 +403,41 @@ public sealed class UiNavigationService : IAsyncDisposable
                 }
                 pending = _queue[0];
                 _queue.RemoveAt(0);
+                _executing = true;
             }
 
-            var previous = Current.Value;
-            var frame = new CommandFrame(this);
-            Current.Value = frame;
-            UiNavigationOutcome outcome;
-            try
-            {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopping, pending.Token);
-                linked.Token.ThrowIfCancellationRequested();
-                outcome = await pending.Execute(linked.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { outcome = new(UiNavigationStatus.Cancelled, Root.Snapshot); }
-            catch (Exception failure)
-            {
-                outcome = new(UiNavigationStatus.Failed, Root.Snapshot,
-                    new("navigation.command", string.IsNullOrWhiteSpace(failure.Message) ? "Navigation failed." : failure.Message));
-            }
-            finally
-            {
-                frame.Close();
-                Current.Value = previous;
-            }
+            Task<UiNavigationOutcome> work = null!;
+            if (pending.Context is { } context)
+                ExecutionContext.Run(context, _ => work = ExecutePendingAsync(pending), null);
+            else work = ExecutePendingAsync(pending);
+            var outcome = await work.ConfigureAwait(false);
+            lock (_gate) _executing = false;
             pending.Completion.TrySetResult(outcome);
+        }
+    }
+
+    private async Task<UiNavigationOutcome> ExecutePendingAsync(Pending pending)
+    {
+        var previous = Current.Value;
+        var frame = new CommandFrame(this);
+        Current.Value = frame;
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopping, pending.Token);
+            linked.Token.ThrowIfCancellationRequested();
+            await Input.Owner.InvokeAsync(() => frame.Path = CapturePath(), linked.Token).ConfigureAwait(false);
+            return await pending.Execute(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { return new(UiNavigationStatus.Cancelled, Root.Snapshot); }
+        catch (Exception failure)
+        {
+            return new(UiNavigationStatus.Failed, Root.Snapshot,
+                new("navigation.command", string.IsNullOrWhiteSpace(failure.Message) ? "Navigation failed." : failure.Message));
+        }
+        finally
+        {
+            frame.Close();
+            Current.Value = previous;
         }
     }
 
@@ -480,7 +528,8 @@ public sealed class UiNavigationService : IAsyncDisposable
         private UiNavigationService? _owner = owner;
         internal UiNavigationService? Service => Volatile.Read(ref _owner);
         internal bool Active => Service is not null;
-        internal void Close() => Volatile.Write(ref _owner, null);
+        internal Node[] Path = [];
+        internal void Close() { Path = []; Volatile.Write(ref _owner, null); }
     }
 
     private sealed class Pending(Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token,
@@ -488,6 +537,7 @@ public sealed class UiNavigationService : IAsyncDisposable
     {
         internal Func<CancellationToken, Task<UiNavigationOutcome>> Execute { get; } = execute;
         internal CancellationToken Token { get; } = token;
+        internal ExecutionContext? Context { get; } = ExecutionContext.Capture();
         internal UiNavigationTarget? Supersede { get; } = supersede;
         internal TaskCompletionSource<UiNavigationOutcome> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -497,6 +547,7 @@ public sealed class UiNavigationService : IAsyncDisposable
     {
         internal UiKey<UiNavigationScope> Key { get; } = key;
         internal UiNavigationScope Scope { get; } = scope;
+        internal Node? Parent { get; } = parent;
         internal int Depth { get; } = (parent?.Depth ?? 0) + 1;
         internal long Order { get; } = order;
         internal IDisposable? Route;
