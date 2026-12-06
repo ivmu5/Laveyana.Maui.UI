@@ -50,7 +50,13 @@ internal static class WorkspaceExample
     public static UiWorkspaceWindow Attach(UiWorkspaceFactory factory, Window window, UiScope session) =>
         factory.Attach(window, session);
 
-    public static UiNavigationScope Navigate(UiWorkspaceWindow workspace, ContentView outlet, IUiDispatcher owner) =>
-        new(new UiWorkspaceNavigationPresenter(workspace, outlet, owner, static entry =>
-            new(new Label { Text = entry.Page.Key.Name }, new UiWorkspacePageOptions { Title = entry.Page.Key.Name })));
+    public static UiNavigationScope Navigate(UiWorkspaceWindow workspace, ContentView outlet, IUiDispatcher owner)
+    {
+        var page = new UiPageDefinition(static context =>
+        {
+            string title = context.Entry.Page.Key.Name;
+            return new(new Label { Text = title }, new UiWorkspacePageOptions { Title = title });
+        }) { Retention = new() { View = UiPageRetention.Cached } };
+        return new(new UiPageLifecyclePresenter(workspace, outlet, owner, _ => page), null, workspace.Context.Scope.Stopping);
+    }
 }

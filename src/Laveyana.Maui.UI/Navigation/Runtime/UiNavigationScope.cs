@@ -17,12 +17,19 @@ public sealed class UiNavigationScope : IAsyncDisposable
     private UiNavigationScope? _parent;
     private UiNavigationSnapshot _snapshot = new(0, [], -1);
     private TaskCompletionSource? _drained;
+    private readonly CancellationTokenRegistration _ownerStopping;
     private int _operations;
     private bool _delivering;
     private bool _closing;
 
     /// <summary>Creates a navigation scope that owns the supplied presenter.</summary>
     public UiNavigationScope(IUiNavigationPresenter presenter, UiNavigationOptions? options = null)
+        : this(presenter, options, default)
+    {
+    }
+
+    /// <summary>Creates a navigation scope that also closes when its owner signals shutdown.</summary>
+    public UiNavigationScope(IUiNavigationPresenter presenter, UiNavigationOptions? options, CancellationToken ownerStopping)
     {
         _presenter = presenter ?? throw new ArgumentNullException(nameof(presenter));
         _options = options ?? new();
@@ -31,6 +38,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.HistoryLimit);
         _history = new(_options);
         _shutdown = new(StopAsync);
+        _ownerStopping = ownerStopping.Register(static state => ((UiNavigationScope)state!).CloseFromOwner(), this);
     }
 
     /// <summary>Occurs after a navigation revision commits.</summary>
@@ -152,6 +160,12 @@ public sealed class UiNavigationScope : IAsyncDisposable
     /// <summary>Cancels pending navigation and closes this scope and its nested presenters.</summary>
     public ValueTask DisposeAsync() => new(_shutdown.Value);
 
+    private async void CloseFromOwner()
+    {
+        try { await DisposeAsync().ConfigureAwait(false); }
+        catch (Exception failure) { LastCallbackError = Error("navigation.shutdown", failure); }
+    }
+
     internal Task<UiNavigationOutcome> CloseResultAsync(IUiPageResult session, Action complete, CancellationToken cancellationToken) =>
         ExecuteAsync(UiNavigationAction.Back, before => ReferenceEquals(before.Current?.Result, session) ? _history.CloseResult(before, session) : null,
             UiNavigationStatus.NotHandled, cancellationToken, complete);
@@ -174,7 +188,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
             var next = plan(before);
             if (next is null) return new(emptyStatus, before);
             token.ThrowIfCancellationRequested();
-            var presentation = new UiNavigationPresentation(action, before.Current, next.Current);
+            var presentation = new UiNavigationPresentation(action, before.Current, next.Current) { ProposedSnapshot = next };
             if (presentation.Previous is not null && !await _presenter.CanLeaveAsync(presentation, token).ConfigureAwait(false))
                 return new(UiNavigationStatus.Rejected, Snapshot);
 
@@ -293,6 +307,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
             {
                 lock (parent._gate) parent._children.Remove(this);
             }
+            _ownerStopping.Dispose();
             await _presenter.DisposeAsync().ConfigureAwait(false);
         }
     }

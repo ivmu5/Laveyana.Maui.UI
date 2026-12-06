@@ -186,7 +186,11 @@ public sealed record UiNavigationOutcome(UiNavigationStatus Status, UiNavigation
 /// <param name="Action">The action that requested the transition.</param>
 /// <param name="Previous">The currently presented entry.</param>
 /// <param name="Next">The proposed next entry.</param>
-public sealed record UiNavigationPresentation(UiNavigationAction Action, UiNavigationEntry? Previous, UiNavigationEntry? Next);
+public sealed record UiNavigationPresentation(UiNavigationAction Action, UiNavigationEntry? Previous, UiNavigationEntry? Next)
+{
+    /// <summary>Gets the proposed history, which becomes committed after the presenter applies the transition.</summary>
+    public UiNavigationSnapshot? ProposedSnapshot { get; internal init; }
+}
 
 /// <summary>Owns the active visual presentation of one navigation scope.</summary>
 public interface IUiNavigationPresenter : IAsyncDisposable

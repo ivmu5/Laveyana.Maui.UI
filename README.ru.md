@@ -395,6 +395,27 @@ await navigation.NavigateAsync(track.At(trackId));
 
 `OpenForResultAsync` возвращает сессию с задачей `Completion`. Временная сессия сохраняет курсор истории и возвращает к прежней записи. Типизированная сессия доступна через `UiNavigationEntry.GetResult<TResult>()`. Завершите её после выбора. Закрытие страницы или области отменяет оставшиеся результаты.
 
+### Жизненный цикл и восстановление страниц
+
+Подключите `UiPageLifecyclePresenter` к пустому контейнеру контента Workspace. Используйте один экземпляр `UiPageDefinition` для семейства страниц и читайте текущий адрес из `UiPageContext.Entry`. Передайте `workspace.Context.Scope.Stopping` в `UiNavigationScope`, чтобы при закрытии окна завершались навигация и ожидание результатов страниц.
+
+```csharp
+var libraryPage = new UiPageDefinition(context => new(new LibraryView(context)))
+{
+    CreateViewModel = context => new LibraryViewModel(context.Scope.Services),
+    Retention = new() { View = UiPageRetention.Cached },
+};
+var presenter = new UiPageLifecyclePresenter(workspace, outlet, dispatcher, _ => libraryPage);
+await using var navigation = new UiNavigationScope(presenter, new() { Mode = UiNavigationMode.History },
+    workspace.Context.Scope.Stopping);
+```
+
+Правила удержания `State`, `ViewModel` и `View` задаются независимо. `Transient` освобождает компонент при уходе со страницы, `KeepInHistory` сохраняет его до удаления записи, `Cached` использует ограниченный кэш неактивных страниц с вытеснением по давности доступа. При сигнале о нехватке памяти вызовите `TrimAsync`. `Persistent` сохраняет компонент после удаления истории в пределах заданного лимита. Кэшированный или постоянный экземпляр можно открыть по тому же адресу и определению. У временной страницы выбора компоненты освобождаются при закрытии. Компоненты, за которые отвечает DI, получайте из области страницы и указывайте для них `false` в соответствующем `Owns…`.
+
+Подключайте визуальные подписки, таймеры и анимации через `TrackVisual`, чтобы при скрытии окна или секции они приостанавливались и возобновлялись при показе. Для панели или вкладки используйте `SetSectionVisible`, а для сигналов от экрана можно передать общую `UiVisibilityState`. `Own` освобождает аренды и группы заданий вместе с компонентом. При регистрации вне фабрики они освобождаются с областью страницы. Фоновые задания могут продолжать работу, пока визуальные обновления приостановлены.
+
+Реализуйте `IUiPageRestorationTarget` у представления, модели представления или состояния, чтобы при возврате к записи истории восстановить прокрутку, поиск, выделение и активную категорию. В `Restore` сопоставьте сохранённые ключи с текущими данными. Для сохранения истории и снимков между запусками доступен опциональный контракт `IUiPageSessionStore`.
+
 ### Оформление и настройки
 
 Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
