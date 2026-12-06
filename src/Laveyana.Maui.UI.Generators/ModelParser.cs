@@ -56,7 +56,7 @@ internal sealed class ModelParser(INamedTypeSymbol type, Compilation compilation
             if (parsed is not null) properties.Add(parsed);
         }
 
-        ValidateEntity();
+        var entityKey = ParseEntityKey();
         if (_diagnostics.Count > 0) return Failed();
         var ordered = SortForRegistration(properties);
         if (_diagnostics.Count > 0) return Failed();
@@ -66,7 +66,7 @@ internal sealed class ModelParser(INamedTypeSymbol type, Compilation compilation
             : type.ContainingNamespace.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", string.Empty);
         string hint = (@namespace.Length == 0 ? string.Empty : @namespace + ".") + string.Join("+", metadataNames) + ".Observable.g.cs";
         return new ModelResult(new ObservableModel(hint, @namespace, Declare(type), type.ToDisplayString(QualifiedType),
-            new(containers), type.IsSealed, generatedBase is not null, hasPublisher, new(properties), new(ordered)),
+            new(containers), type.IsSealed, generatedBase is not null, hasPublisher, entityKey, new(properties), new(ordered)),
             ImmutableArray<Diagnostic>.Empty);
     }
 
@@ -237,28 +237,43 @@ internal sealed class ModelParser(INamedTypeSymbol type, Compilation compilation
         return null;
     }
 
-    private void ValidateEntity()
+    private EntityKeyModel? ParseEntityKey()
     {
         var declared = Keys(type).ToArray();
         if (!HasAttribute(type, Entity))
         {
             foreach (var key in declared)
                 Report(GeneratorDiagnostics.EntityKey, key, key.Name, "requires [Entity] on its declaring model");
-            return;
+            return null;
         }
 
         var keys = declared.Concat(Ancestors(type).Where(candidate => HasAttribute(candidate, ObservableObject)).SelectMany(Keys)).ToArray();
         if (keys.Length != 1)
         {
             Report(GeneratorDiagnostics.EntityKey, type, type.Name, "must have exactly one [EntityKey] property");
-            return;
+            return null;
         }
 
         var keyProperty = keys[0];
+        var visibleKey = new[] { type }.Concat(Ancestors(type)).SelectMany(candidate => candidate.GetMembers(keyProperty.Name))
+            .FirstOrDefault(member => compilation.IsSymbolAccessibleWithin(member, type));
         if (!IsNonNullableKey(keyProperty) || (GetKind(keyProperty) & (PropertyKind.Computed | PropertyKind.Transient)) != 0 ||
-            keyProperty.SetMethod is { IsInitOnly: false } || !compilation.IsSymbolAccessibleWithin(keyProperty, type))
+            keyProperty.SetMethod is { IsInitOnly: false } || keyProperty.GetMethod is not { } getter ||
+            !compilation.IsSymbolAccessibleWithin(getter, type) || !SymbolEqualityComparer.Default.Equals(visibleKey, keyProperty))
+        {
             Report(GeneratorDiagnostics.EntityKey, keyProperty, keyProperty.Name,
                 "must be an accessible, non-nullable key with a getter and at most an init accessor, without [Computed] or [Transient]");
+            return null;
+        }
+
+        if (type.Interfaces.Any(contract => contract.OriginalDefinition.MetadataName == "IUiEntity`1" &&
+            contract.ContainingNamespace.ToDisplayString() == StateNamespace + "Entities"))
+        {
+            Report(GeneratorDiagnostics.EntityKey, type, type.Name, "gets its IUiEntity<TKey> implementation from the entity generator");
+            return null;
+        }
+
+        return new(keyProperty.Name, keyProperty.Type.ToDisplayString(QualifiedType));
     }
 
     private static bool IsNonNullableKey(IPropertySymbol property)

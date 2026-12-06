@@ -10,6 +10,7 @@ internal static class ObservableEmitter
     private const string Runtime = State + "Generated.GeneratedObservableState";
     private const string StateInterface = State + "IObservableState";
     private const string Publisher = State + "IObservablePropertyChangedPublisher";
+    private const string EntityInterface = State + "Entities.IUiEntity";
     private const string ChangedHandler = "global::System.ComponentModel.PropertyChangedEventHandler";
 
     internal static GeneratedSource Emit(ObservableModel model)
@@ -19,9 +20,14 @@ internal static class ObservableEmitter
         source.Line("#nullable enable");
         if (model.Namespace.Length > 0) source.Line($"namespace {model.Namespace};");
         foreach (var container in model.Containers.Items) source.Open(container);
-        source.Open(model.Declaration + (model.HasGeneratedBase ? string.Empty : $" : {StateInterface}"));
+        var interfaces = new List<string>();
+        if (!model.HasGeneratedBase) interfaces.Add(StateInterface);
+        if (model.EntityKey is { } key) interfaces.Add($"{EntityInterface}<{key.TypeName}>");
+        source.Open(model.Declaration + (interfaces.Count == 0 ? string.Empty : " : " + string.Join(", ", interfaces)));
 
         EmitMetadata(source, model);
+        if (model.EntityKey is { } entity)
+            source.Line($"{entity.TypeName} {EntityInterface}<{entity.TypeName}>.EntityKey => this.@{entity.Name};");
         if (!model.HasGeneratedBase) EmitState(source, model.HasPublisher);
         EmitRegistration(source, model);
         foreach (var property in model.Properties.Items)

@@ -14,6 +14,7 @@ internal sealed record ObservableModel(
     bool IsSealed,
     bool HasGeneratedBase,
     bool HasPublisher,
+    EntityKeyModel? EntityKey,
     EquatableArray<PropertyModel> Properties,
     EquatableArray<PropertyModel> RegistrationOrder);
 
@@ -45,6 +46,8 @@ internal enum PropertyKind
 }
 
 internal sealed record DependencyModel(string Name, string? DeclaringType);
+
+internal sealed record EntityKeyModel(string Name, string TypeName);
 
 internal sealed record GeneratedSource(string HintName, string Content);
 

@@ -315,6 +315,26 @@ using var audible = new UiCollectionView<MixerState>(mixers, new()
 
 В наблюдаемой модели объявите `[ObservableCollection] public partial UiObservableCollection<MixerState> Mixers { get; }`, чтобы генератор создал коллекцию для каждого экземпляра. У изменений коллекции собственные ревизии и событие `BatchChanged`.
 
+### Идентичность сущностей
+
+```csharp
+using Laveyana.Maui.UI.State;
+using Laveyana.Maui.UI.State.Entities;
+
+[ObservableObject, Entity]
+public sealed partial class TrackState
+{
+    [EntityKey] public required Guid Id { get; init; }
+    [Observable] public partial string Title { get; set; } = "";
+}
+```
+
+Получайте общий `EntityStore<Guid, TrackState>` из области сессии. `GetAsync` присоединяется к уже запущенной загрузке того же ключа. `AcquireAsync` дополнительно возвращает аренду, которая удерживает канонический экземпляр в кэше до освобождения. Токен вызова отменяет ожидание только этого вызова. Освобождение хранилища отменяет загрузки и ждёт их выхода. Для существующих моделей можно создать хранилище через `WithKeySelector`.
+
+При наличии загрузчика чистые сущности без аренды могут быть вытеснены по LRU и времени простоя после периода keep-alive. Пока у объекта есть внешняя сильная ссылка, он остаётся каноническим. `Prune()` применяет политику удержания и очищает собранные слабые записи. Хранилище без загрузчика удерживает все зарегистрированные сущности в пределах своей области.
+
+`Register` по умолчанию помечает новые сущности как изменённые. При редактировании канонического экземпляра вызовите `MarkDirty`. После успешного сохранения передайте полученный идентификатор изменения в `MarkSaved`. Более позднее изменение защищено от подтверждения старого сохранения.
+
 ### Оформление и настройки
 
 Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
