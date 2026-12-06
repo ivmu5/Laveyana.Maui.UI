@@ -312,6 +312,115 @@ public sealed class JobNotificationTests
         });
     }
 
+    [Test]
+    public void AccumulatedEventsReuseCardAndExpiryAndKeepDistinctKeysSeparate()
+    {
+        WithHost((root, host, dispatcher) =>
+        {
+            host.SetReducedMotion(true);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "First", out var original), Is.True);
+            var card = Stack(root, 90).Children.OfType<Border>().Single();
+            var timer = dispatcher.Timers.Single();
+            int starts = timer.StartCount;
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "Second", out var next), Is.True);
+            Assert.That(next, Is.SameAs(original));
+            Assert.That(original!.AccumulatedCount, Is.EqualTo(2));
+            Assert.That(timer.StartCount, Is.EqualTo(starts + 1));
+            Assert.That(dispatcher.Timers.Count, Is.EqualTo(1));
+            Assert.That(Stack(root, 90).Children.OfType<Border>().Single(), Is.SameAs(card));
+            Assert.That(Text(card), Does.Contain("Added (2)"));
+            Assert.That(Text(card), Does.Contain("• First" + Environment.NewLine + "• Second"));
+            Assert.That(host.TryAppendNotification("report.add", "Added", "Other", out var report), Is.True);
+            Assert.That(report, Is.Not.SameAs(original));
+            Assert.That(report!.AccumulatedCount, Is.EqualTo(1));
+            Assert.That(host.GetUsage().Transient, Is.EqualTo(2));
+            Assert.That(original.AccumulatedCount, Is.EqualTo(2));
+            Assert.That(dispatcher.DelayedCalls, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void AccumulatedPreviewBoundsItsMemoryAndCountsRepeatedEvents()
+    {
+        WithHost((root, host, dispatcher) =>
+        {
+            host.SetReducedMotion(true);
+            UiNotification? card = null;
+            for (int i = 0; i < 1000; i++)
+            {
+                Assert.That(host.TryAppendNotification("queue.add", "Added", "Same track", out var current), Is.True);
+                card ??= current;
+                Assert.That(current, Is.SameAs(card));
+            }
+            Assert.That(card!.AccumulatedCount, Is.EqualTo(1000));
+            Assert.That(host.GetUsage().Transient, Is.EqualTo(1));
+            Assert.That(host.GetUsage().Evicted, Is.Zero);
+            Assert.That(dispatcher.Timers.Count, Is.EqualTo(1));
+            Assert.That(Text(card.Card), Does.Contain($"Added ({1000:N0})"));
+            string expected = $"… (+{997:N0})" + Environment.NewLine +
+                string.Join(Environment.NewLine, Enumerable.Repeat("• Same track", 3));
+            Assert.That(Text(card.Card), Does.Contain(expected));
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "New\nline", out _), Is.True);
+            Assert.That(Text(card.Card).Any(text => text.EndsWith("• New line", StringComparison.Ordinal)), Is.True);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", new string('x', 2000), out _), Is.True);
+            Assert.That(Text(card.Card).Any(text => text.EndsWith("• " + new string('x', 511) + "…", StringComparison.Ordinal)), Is.True);
+        }, new() { MaximumAccumulatedItems = 3 });
+    }
+
+    [Test]
+    public void AccumulationDoesNotReviveExpiredDismissedEvictedOrClearedCards()
+    {
+        WithHost((root, host, dispatcher) =>
+        {
+            host.SetReducedMotion(true);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "First", out var expired), Is.True);
+            dispatcher.Timers.Single().Fire();
+            Assert.That(expired!.IsDismissed, Is.True);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "Second", out var dismissed), Is.True);
+            Assert.That(dismissed, Is.Not.SameAs(expired));
+            Assert.That(dismissed!.AccumulatedCount, Is.EqualTo(1));
+            Click(dismissed.Card, host.Style.Dismiss);
+            Assert.That(dismissed.IsDismissed, Is.True);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "Third", out var evicted), Is.True);
+            Assert.That(host.TryShowNotification("Other", "", out _), Is.True);
+            Assert.That(evicted!.IsDismissed, Is.True);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "Fourth", out var cleared), Is.True);
+            host.ClearNotifications();
+            Assert.That(cleared!.IsDismissed, Is.True);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "Fifth", out var latest), Is.True);
+            Assert.That(latest, Is.Not.SameAs(cleared));
+            Assert.That(latest!.AccumulatedCount, Is.EqualTo(1));
+            Assert.That(host.GetUsage().Transient, Is.EqualTo(1));
+        }, new() { MaximumTransient = 1 });
+    }
+
+    [Test]
+    public void AccumulationHonorsPriorityCapacityAndDoesNotReviveExitingCard()
+    {
+        WithHost((root, host, dispatcher) =>
+        {
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "First", out var first,
+                UiNotificationPriority.High), Is.True);
+            Assert.That(host.TryAppendNotification("other", "Other", "Refused", out var refused,
+                UiNotificationPriority.Low), Is.False);
+            Assert.That(refused, Is.Null);
+            Assert.That(host.TryAppendNotification("queue.add", "New title", "Second", out var same,
+                UiNotificationPriority.Low), Is.True);
+            Assert.That(same, Is.SameAs(first));
+            Assert.That(first!.Priority, Is.EqualTo(UiNotificationPriority.High));
+            Assert.That(Text(first.Card), Does.Contain("New title (2)"));
+            dispatcher.Timers.Single().Fire();
+            Assert.That(first.Removing, Is.True);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "Third", out var latest,
+                UiNotificationPriority.High), Is.True);
+            Assert.That(latest, Is.Not.SameAs(first));
+            Assert.That(latest!.AccumulatedCount, Is.EqualTo(1));
+            FinishFrames(host, 1);
+            Assert.That(host.GetUsage().Transient, Is.EqualTo(1));
+            Assert.That(Stack(root, 90).Children.OfType<Border>().Single(), Is.SameAs(latest.Card));
+        }, new() { MaximumTransient = 1 });
+    }
+
     private static void WithHost(Action<Grid, UiNotificationHost, ManualDispatcher> exercise, UiNotificationPolicy? policy = null)
     {
         var previous = DispatcherProvider.Current;
@@ -367,7 +476,8 @@ public sealed class JobNotificationTests
         public bool IsRunning { get; private set; }
         public event EventHandler? Tick;
         internal bool HasSubscribers => Tick is not null;
-        public void Start() => IsRunning = true;
+        internal int StartCount { get; private set; }
+        public void Start() { IsRunning = true; StartCount++; }
         public void Stop() => IsRunning = false;
         internal void Fire()
         {
