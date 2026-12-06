@@ -155,6 +155,75 @@ public sealed class AutomaticPersistenceTests
         }
     }
 
+    [Test, Category("Stress")]
+    public void RepeatedConcurrentFlushesPreserveLatestSnapshotAcrossOverflowAndFailedWrites()
+    {
+        const int count = 128, capacity = 8, batch = 4;
+        var store = CreateStore();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var provider = new Provider();
+            var saver = new UiQueuedEntitySaver<int, PersistedTrack, string>(store, provider,
+                new() { Capacity = capacity, MaximumBatch = batch, FlushThreshold = batch },
+                static snapshot => snapshot.Get(PersistedTrack.ObservableKeys.Title));
+            var models = Enumerable.Range(1, count).Select(id =>
+                store.Register(new PersistedTrack { Id = id }, isDirty: false)).ToArray();
+            for (int round = 0; round < 4; round++)
+            {
+                foreach (var model in models) model.Title = $"first-{round}-{model.Id}";
+                entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var gate = release;
+                var ready = entered;
+                provider.BeforeSave = async () => { ready.TrySetResult(); await gate.Task; };
+                var flush = Task.Run(() => saver.FlushAsync());
+                entered.Task.WaitAsync(Deadline).GetAwaiter().GetResult();
+                Assert.That(saver.PendingCount, Is.InRange(1, capacity));
+                foreach (var model in models)
+                {
+                    model.Title = $"latest-{round}-{model.Id}";
+                    model.Progress++;
+                }
+                Assert.That(store.TrackedDirtyCount, Is.EqualTo(count));
+                Assert.That(store.StrongCount, Is.EqualTo(count));
+                release.TrySetResult();
+                var stale = flush.WaitAsync(Deadline).GetAwaiter().GetResult();
+                Assert.That(stale.Status, Is.EqualTo(UiResultStatus.Succeeded));
+                Assert.That(stale.Value.Saved.Count, Is.EqualTo(batch));
+                Assert.That(stale.Value.Saved.All(saved => !saved.IsCurrent), Is.True);
+                provider.BeforeSave = null;
+                provider.Fail = true;
+                Assert.That(saver.FlushAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Failed));
+                Assert.That(store.TrackedDirtyCount, Is.EqualTo(count));
+                provider.Fail = false;
+
+                // Concurrent callers must serialize the provider writes through the flush gate.
+                int passes = 0;
+                while (saver.HasPendingChanges && passes++ < count)
+                {
+                    var results = Task.WhenAll(Enumerable.Range(0, 4)
+                        .Select(_ => Task.Run(() => saver.FlushAsync()))).WaitAsync(Deadline).GetAwaiter().GetResult();
+                    Assert.That(results.All(result => result.Status == UiResultStatus.Succeeded), Is.True);
+                    Assert.That(saver.PendingCount, Is.LessThanOrEqualTo(capacity));
+                }
+                Assert.That(saver.HasPendingChanges, Is.False);
+                Assert.That(store.TrackedDirtyCount, Is.Zero);
+                Assert.That(store.StrongCount, Is.Zero);
+                foreach (var model in models)
+                    Assert.That(provider.Writes[model.Id].Snapshot, Is.EqualTo(model.Title));
+            }
+            TestContext.WriteLine($"Persistence: {count} entities, 4 rounds, capacity {capacity}, batch {batch}; {clock.Elapsed.TotalMilliseconds:F1} ms");
+        }
+        finally
+        {
+            release.TrySetResult();
+            store.DisposeAsync().AsTask().WaitAsync(Deadline).GetAwaiter().GetResult();
+        }
+    }
+
     private static EntityStore<int, PersistedTrack> CreateStore() =>
         new(new() { TrackObservableChanges = true, StrongCapacity = 0 },
             static (id, _) => ValueTask.FromResult<PersistedTrack?>(new PersistedTrack { Id = id }));

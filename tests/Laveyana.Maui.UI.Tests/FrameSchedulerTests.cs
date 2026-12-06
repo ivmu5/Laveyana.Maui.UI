@@ -167,6 +167,36 @@ public sealed class FrameSchedulerTests
         Assert.That(calls, Is.EqualTo(1));
     }
 
+    [Test, Category("Stress")]
+    public void LongSyntheticFrameRunPreservesCadenceAndReleasesEverySourceGeneration()
+    {
+        const int cycles = 20, frames = 6000;
+        var source = new Source();
+        using var scheduler = new UiFrameScheduler(source.Start);
+        int fast = 0, slow = 0;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long allocated = 0;
+        for (int cycle = 0; cycle < cycles; cycle++)
+        {
+            var stale = source.Callback;
+            using var a = scheduler.Subscribe(_ => fast++);
+            using var b = scheduler.Subscribe(_ => slow++, 30);
+            stale?.Invoke(cycle * 100 + 1);
+            Assert.That(fast, Is.EqualTo(cycle * frames));
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int frame = 0; frame < frames; frame++)
+                source.Tick(cycle * 100 + frame / 120d);
+            allocated += GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.That(fast, Is.EqualTo((cycle + 1) * frames));
+            Assert.That(slow, Is.EqualTo((cycle + 1) * (frames / 4)));
+        }
+        Assert.That((source.Started, source.Stopped), Is.EqualTo((cycles, cycles)));
+        Assert.That(scheduler.GetUsage().SourceTicks, Is.EqualTo((long)cycles * frames));
+        Assert.That(scheduler.FailedCallbacks, Is.Zero);
+        Assert.That(scheduler.SourceFailures, Is.Zero);
+        TestContext.WriteLine($"Synthetic display: {cycles * frames} ticks, {fast + slow} deliveries, {allocated / (double)(cycles * frames):F2} B/tick; {clock.Elapsed.TotalMilliseconds:F1} ms");
+    }
+
     private sealed class Release(Action stop) : IDisposable
     {
         public void Dispose() => stop();

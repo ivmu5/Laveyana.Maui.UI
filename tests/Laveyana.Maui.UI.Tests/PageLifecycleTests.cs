@@ -403,6 +403,62 @@ public sealed class PageLifecycleTests
         Assert.That(host.Active.State, Is.Not.SameAs(oldState));
     }
 
+    [Test, Category("Stress")]
+    public async Task RepeatedNavigationResizeVisibilityAndTrimReleaseEveryOwnedSection()
+    {
+        const int pages = 120, cache = 4;
+        var key = new UiWorkspaceSlot<View>("stress.actions");
+        var views = new List<PageView>();
+        var sections = new List<PageView>();
+        var activities = new List<VisualActivity>();
+        var definition = new UiPageDefinition(context =>
+        {
+            var view = new PageView();
+            var section = new PageView();
+            var activity = new VisualActivity();
+            views.Add(view);
+            sections.Add(section);
+            activities.Add(activity);
+            context.TrackVisual(key, activity);
+            return new(view, new UiWorkspacePageOptions().Section(key, section)
+                .ConfigureLayout(layout => layout.Place(new(key, Layer: UiWorkspaceLayer.Overlay,
+                    Presentation: layout.Viewport.Orientation == UiWorkspaceOrientation.Portrait
+                        ? UiWorkspacePresentation.Collapsed : UiWorkspacePresentation.Overlay))));
+        }) { Retention = new() { State = UiPageRetention.Transient, ViewModel = UiPageRetention.Transient, View = UiPageRetention.Cached } };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await using var host = new Host(_ => definition, new() { CachedPages = cache }, new() { HistoryLimit = 12 });
+        for (int i = 0; i < pages; i++)
+        {
+            host.Resize(900, 600);
+            await Open(host, i);
+            var active = host.View;
+            Assert.That(host.Presenter.RetainedPageCount, Is.LessThanOrEqualTo(cache + 1));
+            Assert.That(activities.Count(activity => activity.Running), Is.EqualTo(1));
+            Assert.That(sections.Count(section => section.Parent is not null), Is.EqualTo(1));
+            host.Resize(500, 900);
+            Assert.That(host.View, Is.SameAs(active));
+            Assert.That(activities.Count(activity => activity.Running), Is.Zero);
+            Assert.That(sections.All(section => section.Parent is null), Is.True);
+            host.Resize(900, 600);
+            host.Presenter.SetSectionVisible(false);
+            Assert.That(activities.Count(activity => activity.Running), Is.Zero);
+            host.Presenter.SetSectionVisible(true);
+            Assert.That(activities.Count(activity => activity.Running), Is.EqualTo(1));
+            if (i % 10 == 0)
+            {
+                await host.Presenter.TrimAsync();
+                Assert.That(host.Presenter.RetainedPageCount, Is.EqualTo(1));
+            }
+            Assert.That(host.Navigation.Snapshot.History.Count, Is.LessThanOrEqualTo(12));
+        }
+        await host.Navigation.DisposeAsync();
+        Assert.That(views.Count, Is.EqualTo(pages));
+        Assert.That(views.All(view => view.Disposals == 1 && view.Parent is null), Is.True);
+        Assert.That(sections.All(section => section.Disposals == 1 && section.Parent is null), Is.True);
+        Assert.That(activities.All(activity => activity.Disposals == 1 && !activity.Running), Is.True);
+        TestContext.WriteLine($"Lifecycle: {pages} pages, {pages * 3} resize requests, {pages * 2} visibility changes; {clock.Elapsed.TotalMilliseconds:F1} ms");
+    }
+
     private static async Task Open(Host host, int id) => Applied(await host.Navigation.NavigateAsync(Page.At(id)));
 
     private static void Applied(UiNavigationOutcome outcome) =>
