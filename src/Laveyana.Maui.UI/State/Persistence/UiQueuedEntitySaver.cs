@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.State.Entities;
 
@@ -14,6 +15,9 @@ public sealed class UiEntitySavePolicy
 
     /// <summary>Gets the pending count at which the application should schedule a flush.</summary>
     public int FlushThreshold { get; init; } = 16;
+
+    /// <summary>Gets the delay between automatic batches while work remains. Explicit flushes are not throttled.</summary>
+    public TimeSpan AutomaticBatchDelay { get; init; }
 }
 
 /// <summary>Reports a confirmed write and whether the same dirty ticket was still current.</summary>
@@ -35,7 +39,11 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
     private readonly UiEntitySavePolicy _policy;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _flush = new(1, 1);
-    private readonly Dictionary<TKey, UiEntityWrite<TKey, TSnapshot>> _pending;
+    private readonly Dictionary<TKey, PendingWrite> _pending;
+    private readonly LinkedList<PendingWrite> _order = new();
+    private long _attempts, _failed, _cancelled, _confirmed, _stale, _rejected;
+    private TimeSpan _lastDuration;
+    private string? _lastErrorCode;
     private readonly Func<UiStateSnapshot, TSnapshot>? _snapshotSelector;
     private int _autoSaveRunning;
 
@@ -53,6 +61,8 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_policy.MaximumBatch);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_policy.FlushThreshold);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(_policy.FlushThreshold, _policy.Capacity);
+        ArgumentOutOfRangeException.ThrowIfLessThan(_policy.AutomaticBatchDelay, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(_policy.AutomaticBatchDelay, TimeSpan.FromMilliseconds(uint.MaxValue - 1));
         _pending = new(_store.KeyComparer);
     }
 
@@ -61,6 +71,13 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
 
     /// <summary>Gets the number of keys awaiting a save, including writes currently in flight.</summary>
     public int PendingCount { get { lock (_gate) return _pending.Count; } }
+
+    /// <summary>Samples queue counters and flush latency without exposing entity keys or payloads.</summary>
+    public UiEntitySaveUsage GetUsage()
+    {
+        lock (_gate) return new(_pending.Count, _policy.Capacity, _attempts, _failed, _cancelled,
+            _confirmed, _stale, _rejected, _lastDuration, _lastErrorCode);
+    }
 
     /// <summary>Gets whether the queue has reached the configured scheduling threshold.</summary>
     public bool IsFlushDue => PendingCount >= _policy.FlushThreshold ||
@@ -81,10 +98,14 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
             if (!_store.TryGetDirtyTicket(write.Key, out long ticket) || ticket != write.DirtyTicket) return false;
             if (_pending.TryGetValue(write.Key, out var current))
             {
-                if (current.DirtyTicket == write.DirtyTicket) return current.Revision == write.Revision;
+                if (current.Write.DirtyTicket == write.DirtyTicket) return current.Write.Revision == write.Revision;
+                current.Write = write;
+                return true;
             }
-            else if (_pending.Count == _policy.Capacity) return false;
-            _pending[write.Key] = write;
+            if (_pending.Count == _policy.Capacity) { _rejected++; return false; }
+            var pending = new PendingWrite(write);
+            pending.Position = _order.AddLast(pending);
+            _pending.Add(write.Key, pending);
             return true;
         }
     }
@@ -97,7 +118,25 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         if (cancellationToken.IsCancellationRequested) return UiResult<UiEntityFlushReport<TKey>>.Cancelled();
         if (!_store.TryBeginSave()) return Failure("persistence.closed", "The entity store was closed.");
         using var callback = UiPersistenceCallbackScope.Enter();
-        try { return await FlushCoreAsync(cancellationToken).ConfigureAwait(false); }
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            var result = await FlushCoreAsync(cancellationToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                _attempts++;
+                _lastDuration = Stopwatch.GetElapsedTime(started);
+                _lastErrorCode = result.Error?.Code;
+                if (result.Status == UiResultStatus.Cancelled) _cancelled++;
+                else if (result.TryGetValue(out var report))
+                {
+                    _confirmed += report.Saved.Count;
+                    foreach (var item in report.Saved) if (!item.IsCurrent) _stale++;
+                }
+                else _failed++;
+            }
+            return result;
+        }
         finally { _store.EndSave(); }
     }
 
@@ -111,7 +150,8 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         {
             FillFromTrackedStore();
             UiEntityWrite<TKey, TSnapshot>[] writes;
-            lock (_gate) writes = _pending.Values.Take(_policy.MaximumBatch).ToArray();
+            lock (_gate) writes = TakeBatch();
+            foreach (var write in writes) _store.RotateTrackedDirty(write.Key);
             if (writes.Length == 0) return UiResult<UiEntityFlushReport<TKey>>.Success(new([], []));
             var result = await _provider.SaveAsync(Array.AsReadOnly(writes), cancellationToken).ConfigureAwait(false);
             if (result.Status == UiResultStatus.Cancelled) return UiResult<UiEntityFlushReport<TKey>>.Cancelled();
@@ -124,8 +164,11 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
                 foreach (var acknowledgement in confirmed)
                 {
                     bool current = _store.MarkSaved(acknowledgement.Key, acknowledgement.DirtyTicket);
-                    if (_pending.TryGetValue(acknowledgement.Key, out var write) && write.DirtyTicket == acknowledgement.DirtyTicket)
+                    if (_pending.TryGetValue(acknowledgement.Key, out var write) && write.Write.DirtyTicket == acknowledgement.DirtyTicket)
+                    {
                         _pending.Remove(acknowledgement.Key);
+                        _order.Remove(write.Position!);
+                    }
                     notifications.Add(new(acknowledgement, current));
                 }
             }
@@ -196,13 +239,33 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         }
     }
 
+    // Under the queue lock: attempted keys yield their position, even on failure.
+    private UiEntityWrite<TKey, TSnapshot>[] TakeBatch()
+    {
+        var writes = new UiEntityWrite<TKey, TSnapshot>[Math.Min(_order.Count, _policy.MaximumBatch)];
+        for (int i = 0; i < writes.Length; i++)
+        {
+            var node = _order.First!;
+            writes[i] = node.Value.Write;
+            _order.RemoveFirst();
+            _order.AddLast(node);
+        }
+        return writes;
+    }
+
+    private sealed class PendingWrite(UiEntityWrite<TKey, TSnapshot> write)
+    {
+        internal UiEntityWrite<TKey, TSnapshot> Write = write;
+        internal LinkedListNode<PendingWrite>? Position;
+    }
+
     // Called with the flush semaphore, never with the store lock. Refresh existing keys first,
     // then admit new dirty keys up to the configured capacity. Unadmitted entities remain dirty.
     private void FillFromTrackedStore()
     {
         if (_snapshotSelector is null) return;
         UiEntityWrite<TKey, TSnapshot>[] pending;
-        lock (_gate) pending = _pending.Values.ToArray();
+        lock (_gate) pending = _order.Select(static item => item.Write).ToArray();
         foreach (var old in pending)
         {
             var current = _store.CaptureTrackedDirty(old.Key);
@@ -213,7 +276,7 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         foreach (var write in _store.CaptureTrackedDirty(_policy.Capacity))
         {
             bool alreadyQueued;
-            lock (_gate) alreadyQueued = _pending.TryGetValue(write.Key, out var old) && old.DirtyTicket == write.Ticket;
+            lock (_gate) alreadyQueued = _pending.TryGetValue(write.Key, out var old) && old.Write.DirtyTicket == write.Ticket;
             if (!alreadyQueued) EnqueueTracked(write);
             if (PendingCount >= _policy.Capacity) break;
         }
@@ -239,7 +302,7 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await _store.WaitForTrackedDirtyAsync(cancellationToken).ConfigureAwait(false);
+                if (!HasPendingChanges) await _store.WaitForTrackedDirtyAsync(cancellationToken).ConfigureAwait(false);
                 if (coalesceDelay > TimeSpan.Zero)
                     await Task.Delay(coalesceDelay, cancellationToken).ConfigureAwait(false);
                 while (HasPendingChanges)
@@ -250,6 +313,8 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
                     if (!result.TryGetValue(out var report)) return UiResult<int>.Failure(result.Error!);
                     if (report.Saved.Count == 0 && HasPendingChanges)
                         return UiResult<int>.Failure(new("persistence.no-progress", "No pending write was acknowledged; retry with backoff."));
+                    if (HasPendingChanges && _policy.AutomaticBatchDelay > TimeSpan.Zero)
+                        await Task.Delay(_policy.AutomaticBatchDelay, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -276,3 +341,18 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
     private static UiResult<UiEntityFlushReport<TKey>> Failure(string code, string message) =>
         UiResult<UiEntityFlushReport<TKey>>.Failure(new UiError(code, message));
 }
+
+/// <summary>Cumulative completed admitted flush observations; duration includes semaphore wait and observers.</summary>
+/// <param name="PendingCount">Queued keys, including in-flight snapshots.</param>
+/// <param name="Capacity">Maximum queued keys.</param>
+/// <param name="FlushAttempts">Completed admitted flush calls, including empty calls.</param>
+/// <param name="FailedFlushes">Failed admitted calls.</param>
+/// <param name="CancelledFlushes">Cancelled admitted calls.</param>
+/// <param name="ConfirmedWrites">Provider-confirmed writes.</param>
+/// <param name="SupersededConfirmations">Confirmations that did not clear the current ticket.</param>
+/// <param name="CapacityRejections">Enqueue attempts refused because the queue was full.</param>
+/// <param name="LastFlushDuration">Elapsed time of the latest completed admitted call.</param>
+/// <param name="LastErrorCode">Error code of that call, if any.</param>
+public readonly record struct UiEntitySaveUsage(int PendingCount, int Capacity, long FlushAttempts,
+    long FailedFlushes, long CancelledFlushes, long ConfirmedWrites, long SupersededConfirmations,
+    long CapacityRejections, TimeSpan LastFlushDuration, string? LastErrorCode);
