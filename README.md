@@ -266,6 +266,8 @@ Submit CPU, I/O, or serial work with its resource request. Admission is bounded 
 
 A single-flight key joins compatible work in the same group. Cancel a wait independently with its token, or call `CancelAsync()` to cancel the shared job. Retry requires an explicit policy for a safe repeat. Group disposal waits for work to stop cooperatively.
 
+For shutdown and cancellation rules see [Scheduler reliability (S02)](docs/v1-scheduler-reliability.md). Jobs request shutdown without joining it; external owners await disposal.
+
 ### Observable state runtime
 
 `IObservableState` exposes property change notifications, batched updates and snapshots of committed revisions. Apply mutations on the owning context and read committed snapshots from background work. Computed properties evaluate in dependency order and an unchanged value leaves the revision intact.

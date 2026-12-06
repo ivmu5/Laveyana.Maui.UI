@@ -278,6 +278,153 @@ public sealed class UiJobSchedulerTests
         Assert.That(() => group.Submit(Cpu, _ => ValueTask.FromResult(1)), Throws.TypeOf<ObjectDisposedException>());
     }
 
+    [Test]
+    public async Task RunningJobCannotJoinItsOwnGroupOrSchedulerShutdown()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var job = group.Submit(Cpu, _ =>
+        {
+            Assert.That(() => group.DisposeAsync(), Throws.TypeOf<InvalidOperationException>());
+            Assert.That(() => scheduler.DisposeAsync(), Throws.TypeOf<InvalidOperationException>());
+            return ValueTask.FromResult(17);
+        });
+        Assert.That((await Result(job)).Value, Is.EqualTo(17));
+        var probe = group.Submit(Cpu, _ => ValueTask.FromResult(4));
+        Assert.That((await Result(probe)).Value, Is.EqualTo(4));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
+    [Test]
+    public async Task RequestGroupStopFromItsOwnJobClosesAdmissionAndExternalOwnerCanJoin()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var stopped = Signal();
+        var leave = Signal();
+        var job = group.Submit(Cpu, async _ =>
+        {
+            group.RequestStop();
+            group.RequestStop();
+            stopped.TrySetResult();
+            await leave.Task;
+            return 1;
+        });
+        try
+        {
+            await stopped.Task.WaitAsync(Timeout);
+            var closing = group.DisposeAsync().AsTask();
+            Assert.That(closing.IsCompleted, Is.False);
+            Assert.That(group.DisposeAsync().AsTask(), Is.SameAs(closing));
+            Assert.That(() => group.Submit(Cpu, _ => ValueTask.FromResult(2)), Throws.TypeOf<ObjectDisposedException>());
+            leave.TrySetResult();
+            await closing.WaitAsync(Timeout);
+        }
+        finally { leave.TrySetResult(); }
+        Assert.That((await Result(job)).Status, Is.EqualTo(UiResultStatus.Cancelled));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
+    [Test]
+    public async Task RequestSchedulerStopFromJobCancelsOtherGroupsAndDoesNotJoinItself()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var first = scheduler.CreateGroup(Group);
+        await using var second = scheduler.CreateGroup(Group);
+        var entered = Signal();
+        var stop = Signal();
+        var initiator = first.Submit(Cpu, async _ =>
+        {
+            entered.SetResult();
+            await stop.Task;
+            scheduler.RequestStop();
+            return 1;
+        });
+        try
+        {
+            await entered.Task.WaitAsync(Timeout);
+            var queued = second.Submit<int>(Cpu, _ => throw new AssertionException("Queued work ran during shutdown."));
+            stop.TrySetResult();
+            Assert.That((await Result(initiator)).Status, Is.EqualTo(UiResultStatus.Cancelled));
+            await scheduler.DisposeAsync().AsTask().WaitAsync(Timeout);
+            Assert.That((await Result(queued)).Status, Is.EqualTo(UiResultStatus.Cancelled));
+            Assert.That(() => scheduler.CreateGroup(Group), Throws.TypeOf<ObjectDisposedException>());
+            Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+        }
+        finally { stop.TrySetResult(); }
+    }
+
+    [Test]
+    public async Task CancellationCallbacksCannotJoinTheirUnfinishedJobOrShutdown()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var registered = Signal();
+        var release = Signal();
+        var target = new TaskCompletionSource<UiJobHandle<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int checks = 0;
+        var job = group.Submit(Cpu, async context =>
+        {
+            var self = await target.Task.WaitAsync(context.Stopping);
+            // Keep the registration through terminal cleanup, including after the main callback returns.
+            _ = context.Stopping.Register(() =>
+            {
+                Assert.That(() => self.WaitAsync(), Throws.TypeOf<InvalidOperationException>());
+                Assert.That(() => self.CancelAsync(), Throws.TypeOf<InvalidOperationException>());
+                Assert.That(() => group.DisposeAsync(), Throws.TypeOf<InvalidOperationException>());
+                Assert.That(() => scheduler.DisposeAsync(), Throws.TypeOf<InvalidOperationException>());
+                Interlocked.Increment(ref checks);
+            });
+            registered.SetResult();
+            await release.Task;
+            return 7;
+        });
+        target.SetResult(job);
+        try { await registered.Task.WaitAsync(Timeout); }
+        finally { release.TrySetResult(); }
+        Assert.That((await Result(job)).Value, Is.EqualTo(7));
+        Assert.That(checks, Is.EqualTo(1));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
+    [Test]
+    public async Task RetryPolicyCannotJoinSchedulerShutdownAndFailureReturnsAllPermits()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var retry = new UiJobRetryPolicy(2, TimeSpan.Zero, _ =>
+        {
+            Assert.That(() => scheduler.DisposeAsync(), Throws.TypeOf<InvalidOperationException>());
+            return false;
+        });
+        var job = group.Submit<int>(Cpu with { Retry = retry }, _ => throw new IOException("expected"));
+        Assert.That((await Result(job)).Error?.Message, Is.EqualTo("expected"));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
+    [Test]
+    public async Task JobMayRequestItsOwnCancellationWithoutJoiningCallbacks()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var target = new TaskCompletionSource<UiJobHandle<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var job = group.Submit(Cpu, async context =>
+        {
+            var self = await target.Task.WaitAsync(context.Stopping);
+            self.RequestCancellation();
+            return 1;
+        });
+        target.SetResult(job);
+        Assert.That((await Result(job)).Status, Is.EqualTo(UiResultStatus.Cancelled));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
     private static UiResourceCoordinator CreateResources() => new(new(new(1, 1, 1)));
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static Task<UiResult<T>> Result<T>(UiJobHandle<T> job) => job.WaitAsync().AsTask().WaitAsync(Timeout);
