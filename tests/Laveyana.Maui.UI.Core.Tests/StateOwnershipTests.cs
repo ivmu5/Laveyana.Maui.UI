@@ -70,7 +70,7 @@ public sealed class StateOwnershipTests
             Assert.Throws<InvalidOperationException>(() => items.CaptureEntries());
             Assert.Throws<InvalidOperationException>(collectionBatch.Dispose);
             using var transaction = new UiRamContext().BeginTransaction();
-            Assert.Throws<InvalidOperationException>(() => transaction.Set(state, OwnedModel.ObservableKeys.Value, 8));
+            Assert.Throws<InvalidOperationException>(() => transaction.Set(state, OwnedModelBase.ObservableKeys.Value, 8));
             Assert.Throws<InvalidOperationException>(() => transaction.Edit(items, draft => draft.Clear()));
         });
 
