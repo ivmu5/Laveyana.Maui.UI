@@ -1,0 +1,55 @@
+using Laveyana.Maui.UI.State;
+
+var model = new Mixer();
+IObservableState state = model;
+var names = new List<string?>();
+state.PropertyChanged += (sender, args) =>
+{
+    Require(ReferenceEquals(sender, model), "The notification did not come from the model.");
+    Require(model.Total == 9, "The model had not committed its computed value before notification.");
+    names.Add(args.PropertyName);
+};
+
+var initial = state.CaptureSnapshot();
+Require(initial.Get(Mixer.ObservableKeys.Total) == 3, "The initial snapshot did not include both models.");
+using (state.BeginUpdate())
+{
+    model.Level = 4;
+    model.Trim = 5;
+    Require(state.Revision == 0 && names.Count == 0, "A batch published before commit.");
+}
+var committed = state.CaptureSnapshot();
+model.Level = model.Level;
+Require(state.Revision == 1 && ReferenceEquals(committed, state.CaptureSnapshot()), "An unchanged value advanced the revision.");
+Require(committed.Get(MixerBase.ObservableKeys.Level) == 4 && committed.Get(Mixer.ObservableKeys.Total) == 9,
+    "The committed snapshot did not contain both models.");
+Require(names.SequenceEqual([nameof(MixerBase.Level), nameof(Mixer.Trim), nameof(Mixer.Total)]), "Unexpected property notifications.");
+Require(model.ExistingBaseMember == 12, "The model lost its ordinary base type.");
+Console.WriteLine("The packaged generator produced a working observable hierarchy.");
+
+static void Require(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+
+internal class ExistingBase
+{
+    internal int ExistingBaseMember => 12;
+}
+
+[ObservableObject]
+internal partial class MixerBase : ExistingBase
+{
+    [Observable] public partial int Level { get; set; } = 1;
+}
+
+[ObservableObject]
+internal sealed partial class Mixer : MixerBase
+{
+    [Observable] public partial int Trim { get; set; } = 2;
+
+    [Computed(nameof(ComputeTotal), nameof(Level), nameof(Trim))]
+    public partial int Total { get; }
+
+    private int ComputeTotal() => Level + Trim;
+}

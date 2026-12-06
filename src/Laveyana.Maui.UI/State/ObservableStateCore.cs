@@ -79,6 +79,23 @@ internal sealed class ObservableStateCore : IObservableState
         return true;
     }
 
+    internal ObservableProperty ResolveProperty(string name) => _properties[name];
+
+    internal T ReadComputed<T>(UiKey<T> key) => ResolveProperty(key).Value;
+
+    internal void SetGenerated<T>(UiKey<T> key, ref T backingField, T value)
+    {
+        EnsureCanMutate();
+        if (!Assign(ResolveProperty(key), value)) return;
+        backingField = value;
+        if (_updates == 0) Commit();
+    }
+
+    private ObservableProperty<T> ResolveProperty<T>(UiKey<T> key) =>
+        _properties.TryGetValue(key.Name, out var property) && property is ObservableProperty<T> typed && key.Equals(typed.Key)
+            ? typed
+            : throw new ArgumentException("The generated property key does not belong to this state.", nameof(key));
+
     internal bool Assign<T>(ObservableProperty<T> property, T value)
     {
         if (EqualityComparer<T>.Default.Equals(property.Value, value)) return false;

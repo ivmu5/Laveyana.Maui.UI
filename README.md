@@ -268,7 +268,31 @@ A single-flight key joins compatible work in the same group. Cancel a wait indep
 
 `IObservableState` exposes property change notifications, batched updates and snapshots of committed revisions. Apply mutations on the owning context and read committed snapshots from background work. Computed properties evaluate in dependency order and an unchanged value leaves the revision intact.
 
-Keep the handle returned by `Subscribe` while the observer is active. Suspension affects that observer's delivery and continues ordinary property notifications. A full buffer refreshes the observer from the current snapshot when it resumes. The next development stage supplies property declarations through the V1 source generator.
+Keep the handle returned by `Subscribe` while the observer is active. Suspension affects that observer's delivery and continues ordinary property notifications. A full buffer refreshes the observer from the current snapshot when it resumes.
+
+Declare observable properties with the analyzer included in the `Laveyana.Maui.UI` package. Model compilation uses C# 14 from the .NET 10 SDK.
+
+```csharp
+using Laveyana.Maui.UI.State;
+
+[ObservableObject]
+public sealed partial class MixerState
+{
+    [Observable] public partial string Name { get; set; } = "Deck";
+    [Observable] public partial int Level { get; set; }
+
+    [Computed(nameof(FormatCaption), nameof(Name), nameof(Level))]
+    public partial string Caption { get; }
+
+    private string FormatCaption() => $"{Name} ({Level})";
+}
+```
+
+Batch edits through `((IObservableState)model).BeginUpdate()` and read values from a snapshot with keys such as `MixerState.ObservableKeys.Level`. A MAUI binding can use `label.SetBinding(Label.TextProperty, static (MixerState state) => state.Caption)`. Apply edits on the model's owning context, normally the window dispatcher.
+
+Models can inherit an existing class. Mark each partial class that declares generated properties with `[ObservableObject]`. A generated hierarchy shares one state and publishes one revision per batch. Use the declaring class's keys and metadata for inherited properties. If the root already implements `INotifyPropertyChanged`, implement `IObservablePropertyChangedPublisher` to forward generated changes through its existing event.
+
+Observable properties can use initializers and restricted setters. Computed evaluators must have the declared return type and nullability and should be pure. Their dependencies must be valid when the model first uses a generated setter, computed getter, or state API. Initialize required inputs before using them in computations, for example with property initializers. The generator validates keys and emits metadata for `[ObservableCollection]`, `[Entity]`, `[EntityKey]`, and `[Transient]`. Collection behavior and entity storage are introduced in subsequent stages.
 
 ### Appearance and settings
 
@@ -453,11 +477,14 @@ Own one screen monitor per Activity: `Start` in OnStart, `SetResumed(true/false)
 ```text
 src/
   Laveyana.Maui.UI/
+  Laveyana.Maui.UI.Generators/
   Laveyana.Maui.UI.Windows/
   Laveyana.Maui.UI.Android/
 examples/Laveyana.Maui.UI.Showcase/
 tests/
   Laveyana.Maui.UI.Core.Tests/
+  Laveyana.Maui.UI.Generators.Tests/
+  Laveyana.Maui.UI.ObservablePackage.Smoke/
   Laveyana.Maui.UI.Tests/
   Laveyana.Maui.UI.Smoke/
 docs/
@@ -482,11 +509,14 @@ The repository uses the .NET SDK specified in [global.json](global.json). Run th
 ```bash
 dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release
 dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release
+dotnet test tests/Laveyana.Maui.UI.Generators.Tests/Laveyana.Maui.UI.Generators.Tests.csproj -c Release
 ```
 
 | Project | Scope |
 | --- | --- |
 | [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Typed keys, scope isolation and shutdown, dispatch and controlled time. Compiles the Core sources without MAUI dependencies. |
+| [Laveyana.Maui.UI.Generators.Tests](tests/Laveyana.Maui.UI.Generators.Tests) | Roslyn compilation, diagnostics, inheritance across assemblies and incremental reuse. |
+| [Laveyana.Maui.UI.ObservablePackage.Smoke](tests/Laveyana.Maui.UI.ObservablePackage.Smoke) | Standalone NuGet consumer. Run `bash tools/verify_observable_package.sh` on Linux x64 with the .NET 10 NativeAOT toolchain to exercise the managed, trimmed, and native binaries. |
 | [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Theme and contrast calculation, ranges, geometry, typography, virtualization and frame subscription invariants. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | MAUI consumer compilation against the core and the relevant platform adapter; requires the corresponding workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Android example with 100–50,000 rows, notifications, a color picker and two independently limited frame subscriptions. |
