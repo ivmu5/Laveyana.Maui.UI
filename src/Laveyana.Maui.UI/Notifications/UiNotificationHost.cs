@@ -272,7 +272,7 @@ public sealed partial class UiNotificationHost : IDisposable
         notification = null;
         if (running ? _notifications.Count(item => item.IsRunning) >= Style.Policy.MaximumRunning
             : _notifications.Count(item => !item.IsRunning && !item.Retained) >= Style.Policy.MaximumTransient &&
-              !_notifications.Any(item => !item.IsRunning && !item.Retained && item.Priority <= priority))
+              !_notifications.Any(item => !item.IsRunning && !item.Retained && (int)item.Priority <= (int)priority))
         {
             if (_rejected < long.MaxValue) _rejected++;
             return false;

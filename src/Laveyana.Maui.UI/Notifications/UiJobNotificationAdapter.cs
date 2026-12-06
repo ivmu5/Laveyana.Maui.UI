@@ -12,6 +12,9 @@ public sealed class UiJobNotificationOptions
     /// <summary>Maximum number of jobs shown concurrently by the adapter.</summary>
     public int MaximumActive { get; init; } = 8;
 
+    /// <summary>Maximum jobs in one explicitly grouped card. Each group consumes one active-card slot.</summary>
+    public int MaximumGroupSize { get; init; } = 64;
+
     /// <summary>Time between progress samples. Must be at least 50 milliseconds.</summary>
     public TimeSpan UpdateInterval { get; init; } = TimeSpan.FromMilliseconds(150);
 
@@ -39,18 +42,25 @@ public sealed class UiJobNotificationAdapter
     private readonly UiJobNotificationOptions _options;
     private readonly ConditionalWeakTable<UiJobHandle, object> _known = new();
     private readonly List<Entry> _active = [];
+    private readonly List<GroupEntry> _groups = [];
+    private bool _sampling;
     private IDispatcherTimer? _timer;
     private bool _suspended, _disposed;
 
-    /// <summary>Gets the current count of actively tracked job cards. Read on the host UI thread.</summary>
-    public int ActiveCount => _active.Count;
+    /// <summary>Gets the count of actively tracked cards, including grouped cards. Read on the host UI thread.</summary>
+    public int ActiveCount => _active.Count + _groups.Count;
 
-    /// <summary>Gets the count of rejected tracking attempts due to capacity, not distinct jobs. Read on the UI thread.</summary>
+    /// <summary>Gets the number of jobs represented by actively tracked cards, including groups.</summary>
+    public int TrackedJobCount => _active.Count + _groups.Sum(group => group.Jobs.Length);
+
+    /// <summary>Gets rejected admission attempts (capacity, overlap or sampling), not distinct jobs. Read on the UI thread.</summary>
     public long RejectedTrackingAttempts { get; private set; }
 
     internal UiJobNotificationAdapter(UiNotificationHost host, UiJobNotificationOptions options, bool suspended)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaximumActive, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaximumGroupSize, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.MaximumGroupSize, 1024);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.UpdateInterval, TimeSpan.FromMilliseconds(50));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.UpdateInterval, TimeSpan.FromMilliseconds(int.MaxValue));
         (_host, _options, _suspended) = (host, options, suspended);
@@ -67,18 +77,18 @@ public sealed class UiJobNotificationAdapter
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         ArgumentNullException.ThrowIfNull(details);
         if (_known.TryGetValue(job, out _)) return true;
-        if (_active.Count >= _options.MaximumActive)
-        {
-            if (RejectedTrackingAttempts < long.MaxValue) RejectedTrackingAttempts++;
-            return false;
-        }
+        if (!CanAdmit()) return Reject();
 
         _known.Add(job, Seen);
         UiNotification? card = null;
         Entry? entry = null;
         try
         {
-            card = _host.ShowNotification(title, details, running: true);
+            if (!_host.TryShowNotification(title, details, out card, running: true))
+            {
+                _known.Remove(job);
+                return Reject();
+            }
             entry = new Entry(job, card, title, details, completionActions?.ToArray(),
                 () => job.WaitForCompletionAsync(default).GetAwaiter().GetResult().Error);
             _active.Add(entry);
@@ -95,6 +105,65 @@ public sealed class UiJobNotificationAdapter
         }
     }
 
+    // Do not sample callbacks during admission. Prune handles whose card was explicitly cleared.
+    private bool CanAdmit()
+    {
+        if (_sampling) return false;
+        _active.RemoveAll(static entry => entry.Card.IsDismissed);
+        _groups.RemoveAll(static group => group.Card.IsDismissed);
+        return ActiveCount < _options.MaximumActive;
+    }
+
+    private bool Reject()
+    {
+        if (RejectedTrackingAttempts < long.MaxValue) RejectedTrackingAttempts++;
+        return false;
+    }
+
+    /// <summary>Tracks a fixed set of distinct, previously untracked jobs as a single operation card.</summary>
+    /// <remarks>Each job contributes equal weight. Progress is indeterminate until every unfinished
+    /// job reports progress. Group cancellation requests cancellation of all unfinished members.
+    /// Individual job controls and mixed-result detail remain the application's responsibility.</remarks>
+    public bool TryTrackGroup<TResult>(IReadOnlyList<UiJobHandle<TResult>> jobs, string title, string details = "",
+        IReadOnlyList<UiNotificationAction>? completionActions = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(jobs);
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentNullException.ThrowIfNull(details);
+        if (jobs.Count == 0) throw new ArgumentException("A notification group must contain a job.", nameof(jobs));
+        if (jobs.Count > _options.MaximumGroupSize || !CanAdmit()) return Reject();
+        var members = new UiJobHandle[jobs.Count];
+        var unique = new HashSet<UiJobHandle>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < members.Length; i++)
+        {
+            var job = jobs[i];
+            ArgumentNullException.ThrowIfNull(job);
+            if (!unique.Add(job)) throw new ArgumentException("A notification group cannot repeat a job.", nameof(jobs));
+            if (_known.TryGetValue(job, out _)) return Reject();
+            members[i] = job;
+        }
+        UiNotification? card = null;
+        GroupEntry? group = null;
+        try
+        {
+            if (!_host.TryShowNotification(title, details, out card, running: true)) return Reject();
+            foreach (var job in members) _known.Add(job, Seen);
+            group = new GroupEntry(members, card, title, details, completionActions?.ToArray());
+            _groups.Add(group);
+            SampleGroup(group);
+            EnsureTimer();
+            return true;
+        }
+        catch
+        {
+            foreach (var job in members) _known.Remove(job);
+            if (group is not null) _groups.Remove(group);
+            if (card is not null) _host.RemoveCard(card);
+            throw;
+        }
+    }
+
     internal void Suspend(bool suspended)
     {
         _suspended = suspended;
@@ -105,6 +174,7 @@ public sealed class UiJobNotificationAdapter
     internal void Clear()
     {
         _active.Clear();
+        _groups.Clear();
         _known.Clear();
         _timer?.Stop();
     }
@@ -121,7 +191,7 @@ public sealed class UiJobNotificationAdapter
 
     private void EnsureTimer()
     {
-        if (_disposed || _suspended || _active.Count == 0) return;
+        if (_disposed || _suspended || ActiveCount == 0) return;
         if (_timer is null)
         {
             _timer = _host.Dispatcher.CreateTimer();
@@ -136,19 +206,117 @@ public sealed class UiJobNotificationAdapter
 
     private void SampleActive()
     {
-        if (_disposed || _suspended) return;
-        for (int i = _active.Count - 1; i >= 0; i--)
+        if (_disposed || _suspended || _sampling) return;
+        _sampling = true;
+        try
         {
-            if (i >= _active.Count) break;
-            Sample(_active[i]);
+            for (int i = _active.Count - 1; i >= 0; i--)
+            {
+                if (i >= _active.Count) continue;
+                var entry = _active[i];
+                try { Sample(entry); }
+                catch (Exception failure)
+                {
+                    _active.Remove(entry);
+                    _known.Remove(entry.Job);
+                    RemoveFaultedCard(entry.Card, failure);
+                }
+            }
+            for (int i = _groups.Count - 1; i >= 0; i--)
+            {
+                if (i >= _groups.Count) continue;
+                var group = _groups[i];
+                try { SampleGroup(group); }
+                catch (Exception failure)
+                {
+                    _groups.Remove(group);
+                    foreach (var job in group.Jobs) _known.Remove(job);
+                    RemoveFaultedCard(group.Card, failure);
+                }
+            }
         }
-        if (_active.Count == 0) _timer?.Stop();
-        else EnsureTimer();
+        finally
+        {
+            _sampling = false;
+            if (ActiveCount == 0) _timer?.Stop();
+            else EnsureTimer();
+        }
+    }
+
+    private void RemoveFaultedCard(UiNotification card, Exception failure)
+    {
+        try { _host.RemoveCard(card); }
+        catch (Exception cleanup) { failure = new AggregateException(failure, cleanup).Flatten(); }
+        _host.ReportError("notification.sample", failure);
+    }
+
+    private void SampleGroup(GroupEntry group)
+    {
+        if (group.Card.IsDismissed) { _groups.Remove(group); return; }
+        int completed = 0, failed = 0, cancelled = 0;
+        bool determinate = true, waiting = true, cancelling = false;
+        double total = 0;
+        foreach (var job in group.Jobs)
+        {
+            var snapshot = job.Snapshot;
+            if (job.Finished.IsCompleted)
+            {
+                completed++;
+                if (snapshot.Status == UiJobStatus.Failed) failed++;
+                else if (snapshot.Status == UiJobStatus.Cancelled) cancelled++;
+                total += 1;
+            }
+            else
+            {
+                if (snapshot.Progress is { } progress && double.IsFinite(progress)) total += Math.Clamp(progress, 0, 1);
+                else determinate = false;
+                if (snapshot.Status == UiJobStatus.Running && job.PauseTask is null) waiting = false;
+                cancelling |= job.Token.IsCancellationRequested;
+            }
+        }
+        var state = new GroupSample(completed, failed, cancelled,
+            determinate ? total / group.Jobs.Length : null, waiting, cancelling);
+        if (state == group.Previous) return;
+        string counts = $"{completed}/{group.Jobs.Length} · {Describe(UiJobStatus.Succeeded, "")}";
+        if (failed > 0) counts += $" · {failed} {Describe(UiJobStatus.Failed, "")}";
+        if (cancelled > 0) counts += $" · {cancelled} {Describe(UiJobStatus.Cancelled, "")}";
+        if (group.Details.Length != 0) counts = group.Details + " · " + counts;
+        if (completed == group.Jobs.Length)
+        {
+            _groups.Remove(group);
+            var outcome = failed != 0 ? UiNotificationOutcome.Failed
+                : cancelled != 0 && cancelled != completed ? UiNotificationOutcome.Warning
+                : cancelled != 0 ? UiNotificationOutcome.Cancelled : UiNotificationOutcome.Succeeded;
+            group.Card.Complete(group.Title, counts, group.CompletionActions, retain: true, outcome);
+            return;
+        }
+        if (group.Previous is { Progress: not null } && state.Progress is null) group.Card.ResetProgress();
+        IReadOnlyList<UiNotificationAction>? actions = group.Previous is null
+            ? [new(_options.Cancel, () =>
+                {
+                    foreach (var job in group.Jobs)
+                        if (!job.Finished.IsCompleted) job.RequestCancellation();
+                })] : null;
+        group.Previous = state;
+        group.Card.Update(cancelling ? _options.Cancelling + " · " + counts : counts, state.Progress, actions, waiting);
+    }
+
+    private readonly record struct GroupSample(int Completed, int Failed, int Cancelled, double? Progress, bool Waiting, bool Cancelling);
+
+    private sealed class GroupEntry(UiJobHandle[] jobs, UiNotification card, string title, string details,
+        IReadOnlyList<UiNotificationAction>? completionActions)
+    {
+        internal UiJobHandle[] Jobs { get; } = jobs;
+        internal UiNotification Card { get; } = card;
+        internal string Title { get; } = title;
+        internal string Details { get; } = details;
+        internal IReadOnlyList<UiNotificationAction>? CompletionActions { get; } = completionActions;
+        internal GroupSample? Previous { get; set; }
     }
 
     private void Sample(Entry entry)
     {
-        if (entry.Card.Removed)
+        if (entry.Card.IsDismissed)
         {
             _active.Remove(entry);
             return;

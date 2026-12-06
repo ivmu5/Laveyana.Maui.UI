@@ -488,7 +488,7 @@ public sealed class UiNotification
         _waiting = false;
         Retained = UiNotificationFlowPolicy.RetainResult(_owner.SplitFlow, WasOperation, retain);
         _outcome = outcome;
-        if (outcome is UiNotificationOutcome.Failed or UiNotificationOutcome.Warning && Priority < UiNotificationPriority.High)
+        if ((outcome is UiNotificationOutcome.Failed or UiNotificationOutcome.Warning) && (int)Priority < (int)UiNotificationPriority.High)
             Priority = UiNotificationPriority.High;
         _hovering = false;
         _title.Text = title;
