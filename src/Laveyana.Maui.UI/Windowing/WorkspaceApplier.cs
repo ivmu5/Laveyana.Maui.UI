@@ -6,6 +6,7 @@ internal sealed class WorkspaceApplier
 {
     private readonly Dictionary<UiWorkspaceLayer, Grid> _layers = [];
     private readonly Dictionary<UiWorkspaceSlot, SlotView> _views = [];
+    private Dictionary<UiWorkspaceSlot, SlotView> _pageViews = [];
     private readonly List<MauiLayout> _floatingBelowModal = [];
     private Dictionary<UiWorkspaceSlot, Destination> _active = [];
     private Dictionary<Grid, WorkspaceGrid> _grids = [];
@@ -49,19 +50,46 @@ internal sealed class WorkspaceApplier
     }
 
     internal TView? Find<TView>(UiWorkspaceSlot<TView> slot) where TView : View =>
+        _pageViews.TryGetValue(slot, out var page) ? (TView)page.View :
         _views.TryGetValue(slot, out var item) ? (TView)item.View : null;
 
-    internal void Apply(WorkspacePlan plan, Func<UiWorkspaceSlot, View> create, Action finish, Action<VisualElement, bool>? appearance = null)
+    internal bool IsVisible(UiWorkspaceSlot slot) => _active.TryGetValue(slot, out var item) &&
+        item.Placement.Presentation != UiWorkspacePresentation.Hidden && item.Item.View.IsVisible;
+
+    internal void Apply(WorkspacePlan plan, Func<UiWorkspaceSlot, View> create, Action finish,
+        Action<VisualElement, bool>? appearance = null, IReadOnlyDictionary<UiWorkspaceSlot, View>? pageSections = null,
+        Action<Exception>? report = null)
     {
         var next = new Dictionary<UiWorkspaceSlot, Destination>();
         var newViews = new Dictionary<UiWorkspaceSlot, SlotView>();
-        var known = new HashSet<View>(_views.Values.Select(static value => value.View), ReferenceEqualityComparer.Instance);
-        var frames = new HashSet<View>(_views.Values.Select(static value => value.Frame), ReferenceEqualityComparer.Instance);
+        var nextPageViews = new Dictionary<UiWorkspaceSlot, SlotView>();
+        var newPageViews = new List<SlotView>();
+        var known = new HashSet<View>(_views.Values.Concat(_pageViews.Values).Select(static value => value.View), ReferenceEqualityComparer.Instance);
+        var frames = new HashSet<View>(_views.Values.Concat(_pageViews.Values).Select(static value => value.Frame), ReferenceEqualityComparer.Instance);
         var grids = _layers.Values.ToDictionary(static layer => layer, _ => plan.Root);
         foreach (var placement in plan.Placements)
         {
             if (placement.Presentation == UiWorkspacePresentation.Collapsed) continue;
-            if (!_views.TryGetValue(placement.Slot, out var view))
+            SlotView view;
+            bool pageOwned = pageSections is not null && pageSections.ContainsKey(placement.Slot);
+            if (pageOwned)
+            {
+                var supplied = pageSections![placement.Slot];
+                if (_pageViews.TryGetValue(placement.Slot, out var retained) && ReferenceEquals(retained.View, supplied))
+                    view = retained;
+                else
+                {
+                    if (supplied.Parent is not null || !known.Add(supplied))
+                        throw new InvalidOperationException($"The page section '{placement.Slot.Name}' must be an unattached, unique view.");
+                    view = new(supplied);
+                    newPageViews.Add(view);
+                    frames.Add(view.Frame);
+                }
+                nextPageViews.Add(placement.Slot, view);
+            }
+            else if (_views.TryGetValue(placement.Slot, out var permanent))
+                view = permanent;
+            else
             {
                 var created = create(placement.Slot);
                 if (created.Parent is not null || !known.Add(created))
@@ -70,12 +98,13 @@ internal sealed class WorkspaceApplier
                 newViews.Add(placement.Slot, view);
                 frames.Add(view.Frame);
             }
-            else if (!ReferenceEquals(view.View.Parent, view.Frame) ||
+
+            bool fresh = newViews.ContainsKey(placement.Slot) || newPageViews.Contains(view);
+            if (!fresh && (!ReferenceEquals(view.View.Parent, view.Frame) ||
                 view.Frame.Parent is { } actual &&
-                (!_active.TryGetValue(placement.Slot, out var previously) || !ReferenceEquals(actual, previously.Parent)))
-            {
+                (!_active.TryGetValue(placement.Slot, out var previously) ||
+                 !ReferenceEquals(previously.Item, view) || !ReferenceEquals(actual, previously.Parent))))
                 throw new InvalidOperationException($"The view for '{placement.Slot.Name}' has a parent outside the workspace plan.");
-            }
             var parent = placement.Parent is null ? _layers[placement.Layer] : (Grid)next[placement.Parent].Item.View;
             next.Add(placement.Slot, new(placement, parent, view));
             if (placement.Slot is UiWorkspaceSlot<Grid> slot && plan.Groups.TryGetValue(slot, out var spec))
@@ -91,18 +120,29 @@ internal sealed class WorkspaceApplier
         var changed = new HashSet<UiWorkspaceSlot>(_active.Keys);
         changed.UnionWith(next.Keys);
         changed.RemoveWhere(slot => _active.TryGetValue(slot, out var before) && next.TryGetValue(slot, out var after) && before == after);
-        var oldViews = changed.Select(slot => VisualState.Read((_active.TryGetValue(slot, out var old) ? old : next[slot]).Item.Frame)).ToArray();
+        var oldViews = changed.SelectMany(slot =>
+        {
+            var affected = new List<Grid>(2);
+            if (_active.TryGetValue(slot, out var old)) affected.Add(old.Item.Frame);
+            if (next.TryGetValue(slot, out var replacement) && !affected.Contains(replacement.Item.Frame))
+                affected.Add(replacement.Item.Frame);
+            return affected;
+        }).Select(VisualState.Read).ToArray();
+        var retired = _pageViews.Where(pair => !nextPageViews.TryGetValue(pair.Key, out var retained) ||
+            !ReferenceEquals(pair.Value, retained)).Select(static pair => pair.Value).ToArray();
+        var createdViews = newViews.Values.Concat(newPageViews).ToArray();
         var changedGrids = grids.Where(entry => !_grids.TryGetValue(entry.Key, out var previous) || !SameGrid(previous, entry.Value)).ToArray();
         var oldGrids = changedGrids.Select(entry => GridState.Read(entry.Key)).ToArray();
         var input = _layers.Values.Cast<MauiLayout>().Concat(_floatingBelowModal)
             .Select(static layer => (Layer: layer, layer.InputTransparent, layer.CascadeInputTransparent, layer.IsEnabled)).ToArray();
         try
         {
-            foreach (var item in newViews.Values) item.Frame.Children.Add(item.View);
+            foreach (var item in createdViews) item.Frame.Children.Add(item.View);
             foreach (var slot in _active.Keys.Reverse())
             {
                 var old = _active[slot];
-                if (!next.TryGetValue(slot, out var destination) || !ReferenceEquals(old.Parent, destination.Parent))
+                if (!next.TryGetValue(slot, out var destination) || !ReferenceEquals(old.Parent, destination.Parent) ||
+                    !ReferenceEquals(old.Item, destination.Item))
                     old.Parent.Children.Remove(old.Item.Frame);
             }
             foreach (var (grid, spec) in changedGrids) UpdateGrid(grid, spec.Rows, spec.Columns, spec.Spacing, spec.Spacing);
@@ -113,6 +153,7 @@ internal sealed class WorkspaceApplier
                 if (!destination.Parent.Children.Contains(destination.Item.Frame))
                     destination.Parent.Children.Add(destination.Item.Frame);
             }
+            foreach (var item in retired) item.Frame.Children.Remove(item.View);
             ApplyLayerInput(next.Values);
             finish();
         }
@@ -121,9 +162,11 @@ internal sealed class WorkspaceApplier
             try
             {
                 foreach (var state in oldViews) state.DetachIfMoved();
+                foreach (var item in retired)
+                    if (!item.Frame.Children.Contains(item.View)) item.Frame.Children.Add(item.View);
                 foreach (var state in oldGrids) state.Restore();
                 foreach (var state in oldViews.OrderBy(static state => state.Index)) state.Restore();
-                foreach (var item in newViews.Values) item.Frame.Children.Clear();
+                foreach (var item in createdViews) item.Frame.Children.Clear();
                 foreach (var layer in input)
                 {
                     layer.Layer.InputTransparent = layer.InputTransparent;
@@ -141,6 +184,7 @@ internal sealed class WorkspaceApplier
         foreach (var (slot, view) in newViews) _views.Add(slot, view);
         var previousPlan = _active;
         _active = next;
+        _pageViews = nextPageViews;
         _grids = grids;
         if (appearance is null || previousPlan.Count == 0) return;
         foreach (var slot in changed)
@@ -149,7 +193,16 @@ internal sealed class WorkspaceApplier
             next.TryGetValue(slot, out var destination);
             bool wasShown = previous is not null && previous.Placement.Presentation != UiWorkspacePresentation.Hidden;
             bool shown = destination is not null && destination.Placement.Presentation != UiWorkspacePresentation.Hidden;
-            if (shown != wasShown) appearance((destination ?? previous)!.Item.Frame, shown);
+            try
+            {
+                if (previous is not null && destination is not null && !ReferenceEquals(previous.Item, destination.Item))
+                {
+                    if (wasShown) appearance(previous.Item.Frame, false);
+                    if (shown) appearance(destination.Item.Frame, true);
+                }
+                else if (shown != wasShown) appearance((destination ?? previous)!.Item.Frame, shown);
+            }
+            catch (Exception failure) { report?.Invoke(failure); }
         }
     }
 
@@ -159,9 +212,10 @@ internal sealed class WorkspaceApplier
         {
             active.Parent.Children.Remove(active.Item.Frame);
         }
-        foreach (var item in _views.Values) item.Frame.Children.Clear();
+        foreach (var item in _views.Values.Concat(_pageViews.Values)) item.Frame.Children.Clear();
         _active.Clear();
         _views.Clear();
+        _pageViews.Clear();
         _grids.Clear();
         _floatingBelowModal.Clear();
     }
@@ -223,18 +277,19 @@ internal sealed class WorkspaceApplier
             if (hidden) Frame.Opacity = 0;
             else if (Frame.Opacity == 0) Frame.Opacity = 1;
             Frame.InputTransparent = hidden || placement.InputTransparent;
+            Frame.IsEnabled = !hidden;
             Frame.HorizontalOptions = placement.HorizontalAlignment ?? LayoutOptions.Fill;
         }
     }
 
     private sealed record VisualState(Grid Frame, Grid? Parent, int Index, int Row, int Column, int RowSpan,
-        int ColumnSpan, double Opacity, bool InputTransparent, LayoutOptions Horizontal)
+        int ColumnSpan, double Opacity, bool InputTransparent, bool IsEnabled, LayoutOptions Horizontal)
     {
         internal static VisualState Read(Grid frame)
         {
             var parent = frame.Parent as Grid;
             return new(frame, parent, parent?.Children.IndexOf(frame) ?? -1, Grid.GetRow(frame), Grid.GetColumn(frame),
-                Grid.GetRowSpan(frame), Grid.GetColumnSpan(frame), frame.Opacity, frame.InputTransparent, frame.HorizontalOptions);
+                Grid.GetRowSpan(frame), Grid.GetColumnSpan(frame), frame.Opacity, frame.InputTransparent, frame.IsEnabled, frame.HorizontalOptions);
         }
 
         internal void DetachIfMoved()
@@ -251,6 +306,7 @@ internal sealed class WorkspaceApplier
             Grid.SetColumnSpan(Frame, ColumnSpan);
             Frame.Opacity = Opacity;
             Frame.InputTransparent = InputTransparent;
+            Frame.IsEnabled = IsEnabled;
             Frame.HorizontalOptions = Horizontal;
             if (Parent is not null && !Parent.Children.Contains(Frame))
                 Parent.Children.Insert(Math.Clamp(Index, 0, Parent.Children.Count), Frame);
