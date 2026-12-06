@@ -91,7 +91,13 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     public UiCollectionEntry<T> GetEntry(int index) => _entries[index];
 
     /// <summary>Gets the visible index of an entry, or -1 if it is filtered out or removed.</summary>
-    public int IndexOfEntry(UiCollectionEntryId id) => Array.FindIndex(_entries, entry => entry.Id == id);
+    public int IndexOfEntry(UiCollectionEntryId id)
+    {
+        var entries = _entries;
+        for (int i = 0; i < entries.Length; i++)
+            if (entries[i].Id == id) return i;
+        return -1;
+    }
 
     /// <summary>Captures the current entry order and item references of the view.</summary>
     public IReadOnlyList<UiCollectionEntry<T>> CaptureEntries() => Array.AsReadOnly(_entries);
