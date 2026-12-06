@@ -242,15 +242,16 @@ public sealed class WorkspaceWindowTests
         Task? closing = null;
         var definition = StandardBuilder(_ =>
         {
-            closing = workspace!.DisposeAsync().AsTask();
-            Assert.That(closing.IsCompleted, Is.False);
+            Assert.Throws<InvalidOperationException>(() => workspace!.DisposeAsync());
+            workspace!.RequestStop();
             return new Label();
         }).Build();
         workspace = new UiWorkspaceFactory(definition).Attach(new Window(page), application, new InlineDispatcher());
         await using (workspace)
         {
             Assert.That(workspace.Resize(Viewport(800, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
-            await closing!.WaitAsync(TimeSpan.FromSeconds(10));
+            closing = workspace.DisposeAsync().AsTask();
+            await closing.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.That(page.Content, Is.Null);
             Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.True);
         }
@@ -437,6 +438,133 @@ public sealed class WorkspaceWindowTests
         Assert.That(titleChanges, Is.EqualTo(1));
         await workspace.DisposeAsync();
         Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.True);
+    }
+
+    [Test]
+    public async Task RejectedFactoryBatchReleasesOwnedCandidatesButNotBorrowedOrPageViews()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var owned = new List<DisposableView>();
+        var borrowed = new DisposableView();
+        var pageSection = new DisposableView();
+        var a = new UiWorkspaceSlot<DisposableView>("owned");
+        var b = new UiWorkspaceSlot<DisposableView>("borrowed");
+        var last = new UiWorkspaceSlot<View>("last");
+        var pageKey = new UiWorkspaceSlot<DisposableView>("page");
+        bool fail = true;
+        var definition = new UiWorkspaceBuilder()
+            .View(a, _ => { var view = new DisposableView(); owned.Add(view); return view; })
+            .View(b, _ => borrowed, ownsView: false)
+            .View(last, _ => fail ? throw new InvalidOperationException("factory failed") : new Label())
+            .Fallback("default", profile => profile.Grid([GridLength.Star], [GridLength.Star, GridLength.Star, GridLength.Star, GridLength.Star])
+                .Place(new(a)).Place(new(b, Column: 1)).Place(new(last, Column: 2))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()), application, new InlineDispatcher());
+        var options = new UiWorkspacePageOptions().Section(pageKey, pageSection)
+            .ConfigureLayout(layout => layout.Place(new(pageKey, Column: 3)));
+        Assert.That(workspace.SetPage(options).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.Resize(Viewport(800, 500)).Status, Is.EqualTo(UiResultStatus.Failed));
+        Assert.That(owned.Single().Disposals, Is.EqualTo(1));
+        Assert.That(owned[0].Parent, Is.Null);
+        Assert.That(borrowed.Disposals, Is.Zero);
+        Assert.That(pageSection.Disposals, Is.Zero);
+        fail = false;
+        Assert.That(workspace.Resize(Viewport(800, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(owned.Count, Is.EqualTo(2));
+        await workspace.DisposeAsync();
+        Assert.That(owned.Select(view => view.Disposals), Is.EqualTo(new[] { 1, 1 }));
+        Assert.That(borrowed.Parent, Is.Null);
+        Assert.That(pageSection.Parent, Is.Null);
+        Assert.That(borrowed.Disposals, Is.Zero);
+        Assert.That(pageSection.Disposals, Is.Zero);
+    }
+
+    [Test]
+    public async Task WindowShutdownAttemptsEveryOwnedReleaseAndScopeEvenWhenADisposerThrows()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var a = new UiWorkspaceSlot<DisposableView>("a");
+        var b = new UiWorkspaceSlot<DisposableView>("b");
+        var good = new DisposableView();
+        var bad = new DisposableView { Fail = true };
+        var page = new ContentPage();
+        var definition = new UiWorkspaceBuilder().View(a, _ => good).View(b, _ => bad)
+            .Fallback("default", profile => profile.Grid([GridLength.Star], [GridLength.Star, GridLength.Star])
+                .Place(new(a)).Place(new(b, Column: 1))).Build();
+        var workspace = new UiWorkspaceFactory(definition).Attach(new Window(page), application, new InlineDispatcher());
+        Assert.That(workspace.Resize(Viewport(800, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        workspace.UseAnimations(_ => new Release(() => { }));
+        var first = workspace.DisposeAsync().AsTask();
+        Assert.ThrowsAsync<AggregateException>(async () => await first.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(workspace.DisposeAsync().AsTask(), Is.SameAs(first));
+        Assert.That(good.Disposals, Is.EqualTo(1));
+        Assert.That(bad.Disposals, Is.EqualTo(1));
+        Assert.That(good.Parent, Is.Null);
+        Assert.That(bad.Parent, Is.Null);
+        Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.True);
+        Assert.That(workspace.LastError?.Code, Is.EqualTo("workspace.shutdown"));
+        Assert.That(page.Content, Is.Null);
+        Assert.That(workspace.Root.Children, Is.Empty);
+    }
+
+    [Test]
+    public async Task AsyncCandidateCleanupBlocksNewFactoryBatchAndIsJoinedBeforeScopeDisposal()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new AsyncView(release.Task);
+        var slot = new UiWorkspaceSlot<AsyncView>("async");
+        var last = new UiWorkspaceSlot<View>("last");
+        int creates = 0;
+        var definition = new UiWorkspaceBuilder()
+            .View(slot, _ => { creates++; return first; })
+            .View(last, _ => throw new InvalidOperationException("factory failed"))
+            .Fallback("default", profile => profile.Grid([GridLength.Star], [GridLength.Star, GridLength.Star])
+                .Place(new(slot)).Place(new(last, Column: 1))).Build();
+        var workspace = new UiWorkspaceFactory(definition).Attach(new Window(new ContentPage()), application, new InlineDispatcher());
+        Task? shutdown = null;
+        try
+        {
+            Assert.That(workspace.Resize(Viewport(800, 500)).Status, Is.EqualTo(UiResultStatus.Failed));
+            Assert.That(first.Disposals, Is.EqualTo(1));
+            Assert.That(workspace.Resize(Viewport(800, 500)).Error?.Code, Is.EqualTo("workspace.cleanup-pending"));
+            Assert.That(creates, Is.EqualTo(1));
+            shutdown = workspace.DisposeAsync().AsTask();
+            Assert.That(shutdown.IsCompleted, Is.False);
+            Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.False);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await (shutdown ?? workspace.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        Assert.That(first.Disposals, Is.EqualTo(1));
+        Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.True);
+    }
+
+    private sealed class DisposableView : ContentView, IDisposable
+    {
+        internal int Disposals;
+        internal bool Fail;
+        public void Dispose()
+        {
+            Disposals++;
+            if (Fail) throw new InvalidOperationException("view disposal failed");
+        }
+    }
+
+    private sealed class AsyncView(Task gate) : ContentView, IAsyncDisposable
+    {
+        internal int Disposals;
+        public async ValueTask DisposeAsync() { Disposals++; await gate; }
+    }
+
+    private sealed class Release(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
     }
 
     private static UiWorkspaceBuilder StandardBuilder(Func<UiWorkspaceServices, Label> editor, Func<Grid>? groupFactory = null) => new UiWorkspaceBuilder()

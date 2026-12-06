@@ -11,6 +11,7 @@ internal sealed class WorkspaceApplier
     private Dictionary<UiWorkspaceSlot, Destination> _active = [];
     private Dictionary<Grid, WorkspaceGrid> _grids = [];
     private bool _hostedModal;
+    private bool _faulted;
 
     internal WorkspaceApplier()
     {
@@ -58,12 +59,41 @@ internal sealed class WorkspaceApplier
 
     internal void Apply(WorkspacePlan plan, Func<UiWorkspaceSlot, View> create, Action finish,
         Action<VisualElement, bool>? appearance = null, IReadOnlyDictionary<UiWorkspaceSlot, View>? pageSections = null,
-        Action<Exception>? report = null)
+        Action<Exception>? report = null, Func<UiWorkspaceSlot, bool>? ownsView = null,
+        Action<View>? release = null)
+    {
+        if (_faulted) throw new InvalidOperationException("The workspace layout could not be restored; recreate the window.");
+        var newViews = new Dictionary<UiWorkspaceSlot, SlotView>();
+        var newPageViews = new List<SlotView>();
+        try
+        {
+            ApplyCore(plan, create, finish, appearance, pageSections, report, ownsView, newViews, newPageViews);
+        }
+        catch (Exception failure)
+        {
+            var errors = new List<Exception> { failure };
+            foreach (var item in newViews.Values.Concat(newPageViews).Reverse())
+            {
+                Attempt(errors, () => DetachFrame(item));
+                Attempt(errors, () => item.Frame.Children.Remove(item.View));
+                if (item.Owned && release is not null) Attempt(errors, () => release(item.View));
+            }
+            if (errors.Count > 1)
+            {
+                _faulted = true;
+                throw new AggregateException("Workspace preparation or cleanup failed.", errors);
+            }
+            throw;
+        }
+    }
+
+    private void ApplyCore(WorkspacePlan plan, Func<UiWorkspaceSlot, View> create, Action finish,
+        Action<VisualElement, bool>? appearance, IReadOnlyDictionary<UiWorkspaceSlot, View>? pageSections,
+        Action<Exception>? report, Func<UiWorkspaceSlot, bool>? ownsView,
+        Dictionary<UiWorkspaceSlot, SlotView> newViews, List<SlotView> newPageViews)
     {
         var next = new Dictionary<UiWorkspaceSlot, Destination>();
-        var newViews = new Dictionary<UiWorkspaceSlot, SlotView>();
         var nextPageViews = new Dictionary<UiWorkspaceSlot, SlotView>();
-        var newPageViews = new List<SlotView>();
         var known = new HashSet<View>(_views.Values.Concat(_pageViews.Values).Select(static value => value.View), ReferenceEqualityComparer.Instance);
         var frames = new HashSet<View>(_views.Values.Concat(_pageViews.Values).Select(static value => value.Frame), ReferenceEqualityComparer.Instance);
         var grids = _layers.Values.ToDictionary(static layer => layer, _ => plan.Root);
@@ -92,9 +122,9 @@ internal sealed class WorkspaceApplier
             else
             {
                 var created = create(placement.Slot);
-                if (created.Parent is not null || !known.Add(created))
+                if (created.Parent is not null || pageSections?.Values.Any(value => ReferenceEquals(value, created)) == true || !known.Add(created))
                     throw new InvalidOperationException($"The factory for '{placement.Slot.Name}' must create an unattached view unique to its slot.");
-                view = new(created);
+                view = new(created, ownsView?.Invoke(placement.Slot) ?? true);
                 newViews.Add(placement.Slot, view);
                 frames.Add(view.Frame);
             }
@@ -176,6 +206,7 @@ internal sealed class WorkspaceApplier
             }
             catch (Exception rollback)
             {
+                _faulted = true;
                 throw new AggregateException("Applying and restoring the workspace both failed.", failure, rollback);
             }
             throw;
@@ -206,18 +237,43 @@ internal sealed class WorkspaceApplier
         }
     }
 
-    internal void Clear()
+    // At shutdown do not render a fallback profile (which could construct new window views).
+    // Remove nested frames first, then detach page-owned sections before the presenter releases them.
+    internal void DetachPageSections(List<Exception> failures)
     {
         foreach (var active in _active.Values.Reverse())
-        {
-            active.Parent.Children.Remove(active.Item.Frame);
-        }
-        foreach (var item in _views.Values.Concat(_pageViews.Values)) item.Frame.Children.Clear();
-        _active.Clear();
-        _views.Clear();
+            Attempt(failures, () => DetachFrame(active.Item));
+        foreach (var item in _pageViews.Values)
+            Attempt(failures, () => item.Frame.Children.Remove(item.View));
         _pageViews.Clear();
+        _active.Clear();
         _grids.Clear();
+    }
+
+    internal void Clear(List<Exception> failures, Action<View> release)
+    {
+        DetachPageSections(failures);
+        foreach (var item in _views.Values.Reverse())
+        {
+            Attempt(failures, () => DetachFrame(item));
+            Attempt(failures, () => item.Frame.Children.Remove(item.View));
+            if (item.Owned) Attempt(failures, () => release(item.View));
+        }
+        _views.Clear();
         _floatingBelowModal.Clear();
+        foreach (var child in Root.Children.ToArray())
+            Attempt(failures, () => Root.Children.Remove(child));
+    }
+
+    private static void DetachFrame(SlotView item)
+    {
+        if (item.Frame.Parent is Grid parent) parent.Children.Remove(item.Frame);
+    }
+
+    private static void Attempt(List<Exception> failures, Action action)
+    {
+        try { action(); }
+        catch (Exception failure) { failures.Add(failure); }
     }
 
     private void ApplyLayerInput(IEnumerable<Destination> placements)
@@ -262,7 +318,9 @@ internal sealed class WorkspaceApplier
 
     private sealed class SlotView
     {
-        internal SlotView(View view) => View = view;
+        internal SlotView(View view, bool owned = false) => (View, Owned) = (view, owned);
+
+        internal bool Owned { get; }
 
         internal View View { get; }
         internal Grid Frame { get; } = new() { CascadeInputTransparent = true };

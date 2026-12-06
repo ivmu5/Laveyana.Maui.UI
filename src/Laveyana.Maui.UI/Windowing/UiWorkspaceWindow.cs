@@ -65,7 +65,10 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private readonly ContentPage _page;
     private readonly IUiDispatcher _owner;
     private readonly WorkspaceApplier _layout = new();
-    private readonly Lazy<Task> _shutdown;
+    private readonly object _shutdownGate = new();
+    private Task? _shutdown;
+    private readonly List<Task<Exception?>> _releases = [];
+    private static readonly AsyncLocal<ShutdownFrame?> CurrentShutdown = new();
     private string? _titleBeforeOverride;
     private UiError? _titleFault;
     private UiWorkspacePageOptions? _pageOptions;
@@ -88,7 +91,6 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         _page = page;
         _owner = owner;
         Context = new(window, scope);
-        _shutdown = new(StopAsync);
     }
 
     /// <summary>Gets the window-owned service context.</summary>
@@ -272,13 +274,21 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     /// <summary>Applies page-specific overrides, or queues them until the first client measurement.</summary>
     public UiResult<UiWorkspaceLayoutPlan?> SetPage(UiWorkspacePageOptions? options)
     {
-        // Allow the owned presenter to detach page sections during ordered window shutdown.
-        if (options is not null || !_closing || _navigation is null) VerifyAccess();
-        else
+        // The owned presenter must detach sections before releasing page-owned views.
+        // Never instantiate fallback factories during shutdown.
+        if (options is null && _closing && !_closed && _navigation is not null)
         {
-            ObjectDisposedException.ThrowIf(_closed, this);
             if (_owner.IsDispatchRequired) throw new InvalidOperationException("Update the workspace on its window dispatcher.");
+            if (_rendering) return UiResult<UiWorkspaceLayoutPlan?>.Failure(new("workspace.busy", "The workspace is applying a layout."));
+            var failures = new List<Exception>();
+            _layout.DetachPageSections(failures);
+            if (_pageOptions?.Title is not null) TrySetTitle(_titleBeforeOverride);
+            _pageOptions = null;
+            CurrentLayout = null;
+            return failures.Count == 0 ? UiResult<UiWorkspaceLayoutPlan?>.Success(null)
+                : UiResult<UiWorkspaceLayoutPlan?>.Failure(Error("workspace.detach", new AggregateException(failures)));
         }
+        VerifyAccess();
         if (_rendering) return UiResult<UiWorkspaceLayoutPlan?>.Failure(new UiError("workspace.busy", "The workspace is applying a layout."));
         var copy = options?.Copy();
         if (_viewport is { } viewport)
@@ -305,8 +315,61 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         finally { EndRender(); }
     }
 
-    /// <summary>Detaches the workspace and disposes its window scope.</summary>
-    public ValueTask DisposeAsync() => new(_shutdown.Value);
+    /// <summary>Requests closure without waiting, including from layout and navigation callbacks.</summary>
+    public void RequestStop() => _ = BeginShutdown();
+
+    /// <summary>Detaches the workspace and disposes its window scope. Join only from an external owner.</summary>
+    public ValueTask DisposeAsync()
+    {
+        UiNavigationScope.VerifyExternalJoin();
+        if (CurrentShutdown.Value?.Active == true || !_owner.IsDispatchRequired && _rendering)
+            throw new InvalidOperationException("A workspace callback cannot join shutdown. Use RequestStop.");
+        return new(BeginShutdown());
+    }
+
+    private Task BeginShutdown()
+    {
+        TaskCompletionSource completion;
+        lock (_shutdownGate)
+        {
+            if (_shutdown is not null) return _shutdown;
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _shutdown = completion.Task;
+            _closing = true;
+        }
+        _ = CompleteShutdownAsync(completion);
+        return completion.Task;
+    }
+
+    private async Task CompleteShutdownAsync(TaskCompletionSource completion)
+    {
+        var previous = CurrentShutdown.Value;
+        var frame = new ShutdownFrame();
+        CurrentShutdown.Value = frame;
+        try
+        {
+            await StopAsync().ConfigureAwait(false);
+            completion.TrySetResult();
+        }
+        catch (Exception failure)
+        {
+            LastError = Error("workspace.shutdown", failure);
+            completion.TrySetException(failure);
+            _ = completion.Task.Exception;
+        }
+        finally
+        {
+            frame.Close();
+            CurrentShutdown.Value = previous;
+        }
+    }
+
+    private sealed class ShutdownFrame
+    {
+        private int _active = 1;
+        internal bool Active => Volatile.Read(ref _active) != 0;
+        internal void Close() => Volatile.Write(ref _active, 0);
+    }
 
     internal void Attach()
     {
@@ -317,22 +380,30 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     internal async void CloseFromWindow()
     {
-        try { await DisposeAsync(); }
+        try { await BeginShutdown().ConfigureAwait(false); }
         catch (Exception failure) { LastError = Error("workspace.shutdown", failure); }
     }
 
     private UiResult<UiWorkspaceLayoutPlan> Render(UiWorkspaceViewport viewport, UiWorkspacePageOptions? options)
     {
         if (_rendering) return UiResult<UiWorkspaceLayoutPlan>.Failure(new UiError("workspace.busy", "The workspace is applying a layout."));
+        // Failed synchronous layout attempts may have started asynchronous candidate cleanup.
+        // Bound it to one attempt; never start another factory batch until those releases finish.
+        if (_releases.Any(static task => !task.IsCompleted))
+            return UiResult<UiWorkspaceLayoutPlan>.Failure(new("workspace.cleanup-pending", "A rejected layout is still releasing its views."));
         _rendering = true;
         LastError = null;
         try
         {
+            var releaseErrors = new List<Exception>();
+            CollectReleases(releaseErrors);
+            if (releaseErrors.Count != 0)
+                return UiResult<UiWorkspaceLayoutPlan>.Failure(Error("workspace.release", new AggregateException(releaseErrors)));
             _overlays?.SuspendPlacement(true);
             var plan = _definition.Resolve(viewport, options);
             var previous = _pageOptions;
             _layout.Apply(plan.Plan, slot => _definition.CreateView(slot, Context), static () => { },
-                _animations is null ? null : SetAppearance, options?.Sections, ReportPostCommit);
+                _animations is null ? null : SetAppearance, options?.Sections, ReportPostCommit, _definition.OwnsView, ReleaseView);
             CurrentLayout = plan;
             _viewport = viewport;
             _pageOptions = options;
@@ -425,19 +496,66 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     private async Task StopAsync()
     {
-        _closing = true;
+        var failures = new List<Exception>();
         try
         {
             Task ready = Task.CompletedTask;
             await _owner.InvokeAsync(() => ready = AwaitRender()).ConfigureAwait(false);
             await ready.ConfigureAwait(false);
-            try
-            {
-                if (_navigation is { } navigation) await navigation.DisposeAsync().ConfigureAwait(false);
-            }
-            finally { await _owner.InvokeAsync(Detach).ConfigureAwait(false); }
         }
-        finally { await Context.Scope.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception failure) { failures.Add(failure); }
+
+        // This is the owner-driven stop path, not a public join from a navigation callback.
+        try
+        {
+            if (_navigation is { } navigation) await navigation.BeginShutdown().ConfigureAwait(false);
+        }
+        catch (Exception failure) { failures.Add(failure); }
+
+        try { await _owner.InvokeAsync(() => Detach(failures)).ConfigureAwait(false); }
+        catch (Exception failure) { failures.Add(failure); }
+
+        // Detach starts view disposal on the UI owner. Join asynchronous disposal before DI teardown.
+        try
+        {
+            await Task.WhenAll(_releases).ConfigureAwait(false);
+            CollectReleases(failures);
+        }
+        catch (Exception failure) { failures.Add(failure); }
+
+        try { await Context.Scope.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception failure) { failures.Add(failure); }
+        if (failures.Count != 0) throw new AggregateException("Workspace shutdown failed.", failures).Flatten();
+    }
+
+    private void ReleaseView(View view)
+    {
+        // Always called on the window owner; errors are observed without blocking synchronous Resize.
+        if (view is IAsyncDisposable || view is IDisposable) _releases.Add(ReleaseViewAsync(view));
+    }
+
+    private static async Task<Exception?> ReleaseViewAsync(View view)
+    {
+        try
+        {
+            if (view is IAsyncDisposable asynchronous) await asynchronous.DisposeAsync().ConfigureAwait(false);
+            else ((IDisposable)view).Dispose();
+            return null;
+        }
+        catch (Exception failure) { return failure; }
+    }
+
+    private void CollectReleases(List<Exception> failures)
+    {
+        foreach (var release in _releases)
+            if (release.GetAwaiter().GetResult() is { } failure) failures.Add(failure);
+        _releases.Clear();
+    }
+
+    private static void Attempt(List<Exception> failures, Action action)
+    {
+        try { action(); }
+        catch (Exception failure) { failures.Add(failure); }
     }
 
     private Task AwaitRender() =>
@@ -451,47 +569,52 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         ended?.TrySetResult();
     }
 
-    private void Detach()
+    private void Detach(List<Exception> failures)
     {
         _closed = true;
         _navigation = null;
         Root.SizeChanged -= OnSizeChanged;
         Context.Window.Destroying -= OnDestroying;
-        if (_animations is { } animations)
+        var animations = _animations;
+        var notifications = _notifications;
+        var overlays = _overlays;
+        var surface = _notificationSurface;
+        var frames = _notificationFrames;
+        var theme = _theme;
+        // Drop references before calling application callbacks; teardown is single-shot.
+        _animations = null;
+        _notifications = null;
+        _overlays = null;
+        _notificationSurface = null;
+        _notificationFrames = null;
+        _theme = null;
+        LayoutChanged = null;
+        if (animations is not null)
         {
             Context.Window.Activated -= OnWindowActivated;
             Context.Window.Deactivated -= OnWindowDeactivated;
             Context.Window.Resumed -= OnWindowResumed;
             Context.Window.Stopped -= OnWindowStopped;
             animations.Visibility.RenderAvailabilityChanged -= OnNotificationVisibility;
-            if (_notifications is { } host) animations.MotionPreferenceChanged -= host.SetReducedMotion;
+            if (notifications is not null) animations.MotionPreferenceChanged -= notifications.SetReducedMotion;
         }
-        if (_overlays is { } overlays)
+        Attempt(failures, () => frames?.Dispose());
+        Attempt(failures, () => animations?.Dispose());
+        Attempt(failures, () => overlays?.Dispose());
+        if (overlays is not null)
         {
-            overlays.Dispose();
-            Root.Children.Remove(overlays.OverlayLayer);
-            Root.Children.Remove(overlays.ModalLayer);
-            _overlays = null;
+            Attempt(failures, () => Root.Children.Remove(overlays.OverlayLayer));
+            Attempt(failures, () => Root.Children.Remove(overlays.ModalLayer));
         }
-        if (_notificationSurface is { } surface)
-        {
-            _notifications?.Dispose();
-            Root.Children.Remove(surface);
-            _notifications = null;
-            _notificationSurface = null;
-        }
-        _notificationFrames?.Dispose();
-        _notificationFrames = null;
-        _animations?.Dispose();
-        _animations = null;
-        _theme?.Dispose();
-        _theme = null;
-        _layout.Clear();
-        if (ReferenceEquals(_page.Content, Root)) _page.Content = null;
+        Attempt(failures, () => notifications?.Dispose());
+        if (surface is not null) Attempt(failures, () => Root.Children.Remove(surface));
+        Attempt(failures, () => theme?.Dispose());
+        _layout.Clear(failures, ReleaseView);
+        if (ReferenceEquals(_page.Content, Root)) Attempt(failures, () => _page.Content = null);
         CurrentLayout = null;
-        LayoutChanged = null;
         if (_pageOptions?.Title is not null) TrySetTitle(_titleBeforeOverride);
         _pageOptions = null;
+        _viewport = null;
     }
 
     private static UiError Error(string code, Exception failure) =>

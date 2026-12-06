@@ -460,7 +460,7 @@ public sealed class UiNavigationService : IAsyncDisposable
         return new(BeginShutdown());
     }
 
-    private Task BeginShutdown()
+    internal Task BeginShutdown()
     {
         Pending[] waiting;
         TaskCompletionSource completion;
