@@ -1,8 +1,11 @@
 using Laveyana.Maui.UI.Controls;
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Fluent;
+using Laveyana.Maui.UI.Input;
 using Laveyana.Maui.UI.Layout;
 using Laveyana.Maui.UI.Navigation;
+using Laveyana.Maui.UI.Overlays;
+using Laveyana.Maui.UI.Scheduling;
 using Laveyana.Maui.UI.Themes;
 using Laveyana.Maui.UI.Windowing;
 using Microsoft.Maui.Controls;
@@ -49,6 +52,12 @@ internal static class WorkspaceExample
 
     public static UiWorkspaceWindow Attach(UiWorkspaceFactory factory, Window window, UiScope session) =>
         factory.Attach(window, session);
+
+    public static UiOverlaySession ShowJobMenu(UiWorkspaceWindow workspace, UiInputRouter input, Button anchor, UiJobHandle<int> job)
+    {
+        var notices = workspace.UseNotifications().ObserveJobs();
+        return workspace.UseOverlays(input).ShowMenu(anchor, [new UiOverlayAction("Show status", () => notices.TryTrack(job, "Import"))]);
+    }
 
     public static UiNavigationScope Navigate(UiWorkspaceWindow workspace, ContentView outlet, IUiDispatcher owner)
     {

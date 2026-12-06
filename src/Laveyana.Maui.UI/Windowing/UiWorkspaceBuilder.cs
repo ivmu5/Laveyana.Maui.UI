@@ -147,4 +147,4 @@ internal sealed class WorkspaceGrid
 }
 
 internal sealed record WorkspacePlan(string Name, WorkspaceGrid Root, Dictionary<UiWorkspaceSlot<Grid>, WorkspaceGrid> Groups,
-    UiWorkspacePlacement[] Placements);
+    UiWorkspacePlacement[] Placements, double CompactRailInset = 12);

@@ -11,6 +11,8 @@ public sealed partial class UiNotificationHost : IDisposable
     private readonly Grid _host;
     private readonly Func<double> _topInset;
     private bool _disposed, _suspended;
+    private double _effectiveTopInset;
+    private UiJobNotificationAdapter? _jobs;
     internal UiNotificationStyle Style { get; }
     internal IDispatcher Dispatcher => _host.Dispatcher;
 
@@ -25,11 +27,12 @@ public sealed partial class UiNotificationHost : IDisposable
         _host.Unloaded += OnUnloaded;
     }
 
-    private void OnSizeChanged(object? sender, EventArgs args) => UpdateNotificationBounds();
+    private void OnSizeChanged(object? sender, EventArgs args) => RefreshInsets();
 
     private void OnLoaded(object? sender, EventArgs args)
     {
         _suspended = false;
+        _jobs?.Suspend(false);
         if (_notifications.Any(item => item.NeedsProgressAnimation)) EnsureNotificationProgressTimer();
         SyncFrameDemand();
     }
@@ -37,6 +40,7 @@ public sealed partial class UiNotificationHost : IDisposable
     private void OnUnloaded(object? sender, EventArgs args)
     {
         _suspended = true;
+        _jobs?.Suspend(true);
         _notificationProgressTimer?.Stop();
         FinishDisplayMotion();
         SyncFrameDemand();
@@ -78,20 +82,22 @@ public sealed partial class UiNotificationHost : IDisposable
         {
             _notificationProgressTimer = Dispatcher.CreateTimer();
             _notificationProgressTimer.Interval = TimeSpan.FromMilliseconds(33);
-            _notificationProgressTimer.Tick += (_, _) =>
-            {
-                double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-                bool active = false;
-                foreach (var item in _notifications)
-                {
-                    if (!item.NeedsProgressAnimation) continue;
-                    active = true;
-                    item.TickProgress(now);
-                }
-                if (!active) _notificationProgressTimer.Stop();
-            };
+            _notificationProgressTimer.Tick += OnProgressTick;
         }
         if (!_notificationProgressTimer.IsRunning) _notificationProgressTimer.Start();
+    }
+
+    private void OnProgressTick(object? sender, EventArgs args)
+    {
+        double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        bool active = false;
+        foreach (var item in _notifications)
+        {
+            if (!item.NeedsProgressAnimation) continue;
+            active = true;
+            item.TickProgress(now);
+        }
+        if (!active) _notificationProgressTimer?.Stop();
     }
 
     internal UiNotificationCorner NotificationPosition { get; private set; } = UiNotificationCorner.TopLeft;
@@ -164,11 +170,13 @@ public sealed partial class UiNotificationHost : IDisposable
         bool right = NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight;
         host.HorizontalOptions = right ? LayoutOptions.End : LayoutOptions.Start;
         host.VerticalOptions = NotificationsAtBottom ? LayoutOptions.End : LayoutOptions.Start;
-        host.Margin = new Thickness(12, _topInset() + 8, 12, 8);
+        double top = _topInset();
+        _effectiveTopInset = double.IsFinite(top) ? Math.Max(0, top) : 0;
+        host.Margin = new Thickness(12, _effectiveTopInset + 8, 12, 8);
         if (_compactOverlay is { } compact)
         {
             compact.VerticalOptions = host.VerticalOptions;
-            compact.Margin = new Thickness(0, _topInset() + 8, _compactRightInset, 8);
+            compact.Margin = new Thickness(0, _effectiveTopInset + 8, _compactRightInset, 8);
         }
         UpdateNotificationBounds();
     }
@@ -176,20 +184,26 @@ public sealed partial class UiNotificationHost : IDisposable
     private void UpdateNotificationBounds()
     {
         if (_notificationOverlay is not { } host || _host.Width <= 0 || _host.Height <= 0) return;
-        double compactInset = Math.Clamp(_compactRightInset, 0, Math.Max(0, _host.Width - 64));
-        double height = Math.Max(1, _host.Height - _topInset() - 16);
-        bool hasCompact = SplitFlow && _notifications.Any(n => n.IsMiniature);
-        bool right = NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight;
-        double rightInset = hasCompact && right && _host.Width >= 440 ? compactInset + 72 : 12;
-        host.Margin = new Thickness(12, _topInset() + 8, rightInset, 8);
-        host.WidthRequest = Math.Min(!SplitFlow && _notifications.Count > 0 && _notifications.All(n => n.IsMiniature) ? 64 : 350,
-            Math.Max(1, _host.Width - 12 - rightInset));
-        host.MaximumHeightRequest = height;
+        bool bothVisible = _compactOverlay?.IsVisible == true && host.IsVisible;
+        double maxWidth = !SplitFlow && _notifications.Count > 0 && _notifications.All(n => n.IsMiniature) ? 64 : 350;
+        var bounds = UiNotificationBounds.Measure(_host.Width, _host.Height, _effectiveTopInset, _compactRightInset, bothVisible, maxWidth);
+        host.Margin = new Thickness(12, _effectiveTopInset + 8, bounds.CardRightInset, 8);
+        host.WidthRequest = bounds.CardWidth;
+        host.MaximumHeightRequest = bounds.CardHeight;
         if (_compactOverlay is { } compact)
         {
-            compact.MaximumHeightRequest = height;
-            compact.Margin = new Thickness(0, _topInset() + 8, compactInset, 8);
+            compact.VerticalOptions = (NotificationsAtBottom ^ bounds.SeparateVertically) ? LayoutOptions.End : LayoutOptions.Start;
+            compact.WidthRequest = bounds.RailWidth;
+            compact.MaximumHeightRequest = bounds.RailHeight;
+            compact.Margin = new Thickness(0, _effectiveTopInset + 8, bounds.RailRightInset, 8);
         }
+    }
+
+    /// <summary>Enables sampling and controls for jobs explicitly registered with this host.</summary>
+    public UiJobNotificationAdapter ObserveJobs(UiJobNotificationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _jobs ??= new(this, options ?? new(), _suspended);
     }
 
     /// <summary>Shows a message or progress task and returns its UI-thread-owned handle.</summary>
@@ -260,13 +274,12 @@ public sealed partial class UiNotificationHost : IDisposable
             card.AnchorX = card.AnchorY = .5;
             RefreshNotificationLayout();
         }
-        double inset = Math.Clamp(_compactRightInset, 0, Math.Max(0, _host.Width - 64));
-        double expandedInset = NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight && _host.Width >= 440 ? inset + 72 : 12;
-        double expandedWidth = Math.Min(350, Math.Max(1, _host.Width - 12 - expandedInset));
+        bool bothVisible = towardsRight ? _notificationCards.Children.Count > 0 : _compactCards.Children.OfType<Border>().Any();
+        var target = UiNotificationBounds.Measure(_host.Width, _host.Height, _effectiveTopInset, _compactRightInset, bothVisible, 350);
         double destination = removing ? (towardsRight ? _host.Width + bounds.Width / 2 + 12 : -bounds.Width / 2 - 12) :
-            towardsRight ? _host.Width - inset - 26 :
+            towardsRight ? _host.Width - target.RailRightInset - Math.Min(26, target.RailWidth / 2) :
             NotificationPosition is UiNotificationCorner.TopRight or UiNotificationCorner.BottomRight
-                ? _host.Width - expandedWidth / 2 - expandedInset : expandedWidth / 2 + 12;
+                ? _host.Width - target.CardWidth / 2 - target.CardRightInset : target.CardWidth / 2 + 12;
         return destination - (bounds.X + bounds.Width / 2);
     }
 
@@ -326,7 +339,7 @@ public sealed partial class UiNotificationHost : IDisposable
         item.AnimateExit(() => RemoveCard(item));
     }
 
-    private void RemoveCard(UiNotification item)
+    internal void RemoveCard(UiNotification item)
     {
         if (item.Removed) return;
         item.Removed = true;
@@ -345,6 +358,7 @@ public sealed partial class UiNotificationHost : IDisposable
     /// <summary>Removes every notification and cancels its visual timers.</summary>
     public void ClearNotifications()
     {
+        _jobs?.Clear();
         foreach (var item in _notifications.ToArray()) RemoveCard(item);
         _notificationProgressTimer?.Stop();
         _motions.Clear();
@@ -355,7 +369,13 @@ public sealed partial class UiNotificationHost : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _jobs?.Dispose();
         ClearNotifications();
+        if (_notificationProgressTimer is { } timer)
+        {
+            timer.Tick -= OnProgressTick;
+            _notificationProgressTimer = null;
+        }
         _host.SizeChanged -= OnSizeChanged;
         _host.Loaded -= OnLoaded;
         _host.Unloaded -= OnUnloaded;

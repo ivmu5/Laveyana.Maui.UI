@@ -524,17 +524,30 @@ var rows = await search.ApplyAsync(
 
 `UiListActionBar` places the application-provided sort button, search settings button, query field, and optional edit button in that order. Bind query results to a virtualized list or a MAUI `CollectionView`.
 
-### Overlay backdrop
+### Workspace overlays
 
-Place `UiOverlayBackdrop` below the window’s overlay layers. Call `SetOpen` with the stack’s visibility and drive `Advance` on the existing display clock. `Finish` applies the target immediately when display updates are suspended. The backdrop leaves input handling with the host.
+Pass the window's `UiInputRouter` to `workspace.UseOverlays(input)`. Use `ShowMenu` for context menus and `Show` for custom popovers or modal content. Anchored views follow the viewport and scroll containers. Back and Escape close the top eligible overlay and restore focus. Set `DismissOnBack = false` for a dialog with explicit dismissal controls.
+
+```csharp
+using Laveyana.Maui.UI.Overlays;
+
+var overlays = workspace.UseOverlays(input);
+detailsButton.Clicked += (_, _) => overlays.ShowMenu(detailsButton,
+    [new UiOverlayAction("Rename", OpenRenameDialog)]);
+
+var dialog = overlays.Show(dialogContent, new() { IsModal = true, InitialFocus = firstField });
+// A button inside the dialog can call dialog.Close().
+```
+
+For a custom host, place `UiOverlayBackdrop` below its stack. Call `SetOpen` when visibility changes and supply display ticks through `Advance`. Call `Finish` when display updates are suspended.
 
 ### Notifications and display updates
 
-The optional `UiNotificationStyle.SplitNotificationFlow` keeps expanded notifications in the chosen corner, dismisses transient messages to the left and moves background operations (including their completed result) to a separate right-hand rail. `SetCompactRailInset` aligns that rail with a reserved workspace zone. `UiWorkspaceLayout.Measure` computes symmetric contextual and auxiliary rails without changing the central content width. The default notification behavior is unchanged.
+`workspace.UseNotifications()` enables split notification flow. Transient messages exit left. Jobs compact to the right, expand on completion, and then return to the rail with their result. In narrow windows the rail uses the opposite vertical edge while retaining its right alignment. Standalone hosts can enable the same behavior with `UiNotificationStyle.SplitNotificationFlow`.
 
-To animate notifications on the same display clock as the rest of your interface, pass a frame-demand callback to `UiNotificationHost`. Subscribe while `NeedsDisplayFrames` is true and call `AdvanceDisplayFrame` with monotonic seconds. Use `PauseDisplayFrames` when the window leaves the foreground.
+Call `ObserveJobs().TryTrack(handle, title)` on the UI thread to attach an existing scheduler job. The adapter samples each tracked job every 150 ms by default and offers Pause, Resume, and Cancel. It reuses the card for repeated registrations of the same handle. When all eight default slots are occupied, `TryTrack` returns false. Use `UiJobNotificationOptions` to tune the limit, sampling interval and labels.
 
-`UiNotificationHost` displays notifications inside an application-owned `Grid`. Update progress or complete a running notification without replacing the host.
+Pass a frame-demand callback to share the application's display clock. Subscribe while `NeedsDisplayFrames` is true and call `AdvanceDisplayFrame` with monotonic seconds. Use `PauseDisplayFrames` when the window leaves the foreground. Applications can also update and complete a card directly.
 
 ```csharp
 using Laveyana.Maui.UI.Notifications;

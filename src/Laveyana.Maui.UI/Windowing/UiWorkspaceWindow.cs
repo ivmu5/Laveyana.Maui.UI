@@ -1,5 +1,8 @@
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Dispatching;
+using Laveyana.Maui.UI.Input;
+using Laveyana.Maui.UI.Notifications;
+using Laveyana.Maui.UI.Overlays;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Devices;
 using Microsoft.Maui.Hosting;
@@ -61,6 +64,9 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private string? _titleBeforeOverride;
     private UiWorkspacePageOptions? _pageOptions;
     private UiWorkspaceViewport? _viewport;
+    private UiOverlayHost? _overlays;
+    private UiNotificationHost? _notifications;
+    private Grid? _notificationSurface;
     private TaskCompletionSource? _renderEnded;
     private bool _rendering;
     private volatile bool _closing;
@@ -86,6 +92,39 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     /// <summary>Gets the last automatic layout or window shutdown error, when present.</summary>
     public UiError? LastError { get; private set; }
+
+    /// <summary>Enables the shared overlay stack for this window and its input router.</summary>
+    public UiOverlayHost UseOverlays(UiInputRouter input)
+    {
+        VerifyAccess();
+        ArgumentNullException.ThrowIfNull(input);
+        if (_overlays is { } existing)
+        {
+            if (!ReferenceEquals(existing.Router, input))
+                throw new InvalidOperationException("The workspace already uses a different input router.");
+            return existing;
+        }
+        var host = new UiOverlayHost(Root, _owner, input, _layout.SetHostedModal, _layout.IsInModalLayer);
+        _layout.AttachSurface(host.OverlayLayer, UiWorkspaceLayer.Overlay, 2);
+        _layout.AttachSurface(host.ModalLayer, UiWorkspaceLayer.Modal, 1);
+        return _overlays = host;
+    }
+
+    /// <summary>Enables notification cards and a compact operation rail owned by this window.</summary>
+    public UiNotificationHost UseNotifications(UiNotificationStyle? style = null, Func<double>? topInset = null,
+        Action? onFrameDemandChanged = null)
+    {
+        VerifyAccess();
+        if (_notifications is { } existing) return existing;
+        style ??= new() { SplitNotificationFlow = true };
+        var surface = new Grid();
+        var host = onFrameDemandChanged is null ? new UiNotificationHost(surface, style, topInset)
+            : new UiNotificationHost(surface, style, topInset, onFrameDemandChanged);
+        host.SetCompactRailInset(CurrentLayout?.Plan.CompactRailInset ?? 12);
+        _layout.AttachSurface(surface, UiWorkspaceLayer.Overlay, 1);
+        _notificationSurface = surface;
+        return _notifications = host;
+    }
 
     /// <summary>Gets an already created slot view, including a detached one.</summary>
     public TView? FindView<TView>(UiWorkspaceSlot<TView> slot) where TView : View
@@ -151,6 +190,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     {
         if (_rendering) return UiResult<UiWorkspaceLayoutPlan>.Failure(new UiError("workspace.busy", "The workspace is applying a layout."));
         _rendering = true;
+        _overlays?.SuspendPlacement(true);
         string? title = Context.Window.Title;
         try
         {
@@ -159,13 +199,18 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
             CurrentLayout = plan;
             _viewport = viewport;
             _pageOptions = options;
+            _notifications?.SetCompactRailInset(plan.Plan.CompactRailInset);
             return UiResult<UiWorkspaceLayoutPlan>.Success(plan);
         }
         catch (Exception failure)
         {
             return UiResult<UiWorkspaceLayoutPlan>.Failure(Error("workspace.layout", RollbackTitle(title, failure)));
         }
-        finally { EndRender(); }
+        finally
+        {
+            EndRender();
+            _overlays?.SuspendPlacement(false);
+        }
     }
 
     private void ChangeTitle(UiWorkspacePageOptions? page, string? currentTitle)
@@ -234,6 +279,20 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         _closed = true;
         Root.SizeChanged -= OnSizeChanged;
         Context.Window.Destroying -= OnDestroying;
+        if (_overlays is { } overlays)
+        {
+            overlays.Dispose();
+            Root.Children.Remove(overlays.OverlayLayer);
+            Root.Children.Remove(overlays.ModalLayer);
+            _overlays = null;
+        }
+        if (_notificationSurface is { } surface)
+        {
+            _notifications?.Dispose();
+            Root.Children.Remove(surface);
+            _notifications = null;
+            _notificationSurface = null;
+        }
         _layout.Clear();
         if (ReferenceEquals(_page.Content, Root)) _page.Content = null;
         CurrentLayout = null;

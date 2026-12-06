@@ -445,6 +445,16 @@ public sealed class UiNotification
         if (actions is not null) SetActions(actions);
     }
 
+    internal void ResetProgress()
+    {
+        _hasProgress = false;
+        _targetProgress = _displayProgress = _progressFrom = 0;
+        _progress.IsVisible = _percent.IsVisible = false;
+        _ringDrawing.Active = false;
+        _ringDrawing.Value = 0;
+        _ring.Invalidate();
+    }
+
     /// <summary>Finishes the operation and schedules its retention or expiry.</summary>
     public void Complete(string title, string message, IReadOnlyList<UiNotificationAction>? actions = null, bool retain = false) =>
         Complete(title, message, actions, retain, UiNotificationOutcome.Succeeded);

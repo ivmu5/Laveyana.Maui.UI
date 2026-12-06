@@ -178,7 +178,9 @@ internal sealed class FiveZoneProfile(string name, UiFiveZoneWorkspaceOptions op
         AddRail(UiWorkspaceSlots.Actions, 7, geometry.HasRails);
         AddAuxiliary(UiWorkspaceSlots.NotificationExit, 1, LayoutOptions.Start);
         AddAuxiliary(UiWorkspaceSlots.CompactOperations, 9, LayoutOptions.End);
-        return new(name, grid, [], placements.ToArray());
+        double compactInset = geometry.HasAuxiliary && geometry.AuxiliaryWidth >= 64
+            ? Math.Max(0, viewport.Width - geometry.TrailingX - geometry.AuxiliaryWidth) : 12;
+        return new(name, grid, [], placements.ToArray(), compactInset);
 
         void AddRail(UiWorkspaceSlot slot, int column, bool hasRail)
         {
