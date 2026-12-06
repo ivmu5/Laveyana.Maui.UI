@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI.Navigation;
+using Laveyana.Maui.UI.Input;
 using NUnit.Framework;
 
 namespace Laveyana.Maui.UI.Core.Tests;
@@ -8,6 +9,64 @@ public sealed class NavigationScopeTests
 {
     private static readonly UiPageKey<int> Track = new("track");
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task CallerCancellationPreventsCommitWhileLinkedCancellationIsDelayed(bool managed, bool applying)
+    {
+        var presenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        await using var service = managed ? new UiNavigationService(new(new InlineOwner()), scope) : null;
+        await scope.NavigateAsync(Track.At(1));
+        var before = scope.Snapshot;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTransition = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async ValueTask HoldTransition(UiNavigationPresentation _, CancellationToken token)
+        {
+            entered.TrySetResult();
+            await releaseTransition.Task;
+            Assert.That(token.IsCancellationRequested, Is.False, "The linked callback should still be waiting.");
+        }
+
+        if (applying) presenter.OnApply = HoldTransition;
+        else presenter.OnPrepare = HoldTransition;
+        using var caller = new CancellationTokenSource();
+        var pending = scope.NavigateAsync(Track.At(2), cancellationToken: caller.Token);
+        await entered.Task.WaitAsync(Deadline);
+
+        // Token callbacks run in LIFO order. Hold the newest callback ahead of the linked source.
+        var cancellationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var blocker = caller.Token.UnsafeRegister(_ =>
+        {
+            cancellationStarted.TrySetResult();
+            releaseCancellation.Task.Wait(Deadline);
+        }, null);
+        var cancellation = caller.CancelAsync();
+        try
+        {
+            await cancellationStarted.Task.WaitAsync(Deadline);
+            releaseTransition.TrySetResult();
+            Assert.That((await pending.WaitAsync(Deadline)).Status, Is.EqualTo(UiNavigationStatus.Cancelled));
+            Assert.That(scope.Snapshot, Is.SameAs(before));
+            Assert.That(presenter.Active, Is.SameAs(before.Current));
+            Assert.That(presenter.RolledBack, Is.EqualTo(applying ? 1 : 0));
+        }
+        finally
+        {
+            releaseTransition.TrySetResult();
+            releaseCancellation.TrySetResult();
+            await cancellation.WaitAsync(Deadline);
+        }
+    }
+
+    private sealed class InlineOwner : IUiDispatcher
+    {
+        public bool IsDispatchRequired => false;
+        public bool TryDispatch(Action callback) { callback(); return true; }
+    }
 
     [Test]
     public async Task BackAtTheRootInsertsHomeAndForwardAndNewBranchesRemainPredictable()
