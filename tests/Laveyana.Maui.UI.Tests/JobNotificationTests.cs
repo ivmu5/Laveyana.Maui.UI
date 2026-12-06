@@ -339,32 +339,71 @@ public sealed class JobNotificationTests
         });
     }
 
-    [Test]
-    public void AccumulatedPreviewBoundsItsMemoryAndCountsRepeatedEvents()
+    [TestCase(1)]
+    [TestCase(10)]
+    [TestCase(1_000)]
+    [TestCase(10_000)]
+    public void AccumulatedPreviewBoundsItsMemoryAndCountsRepeatedEvents(int eventCount)
     {
         WithHost((root, host, dispatcher) =>
         {
             host.SetReducedMotion(true);
             UiNotification? card = null;
-            for (int i = 0; i < 1000; i++)
+            for (int i = 0; i < eventCount; i++)
             {
                 Assert.That(host.TryAppendNotification("queue.add", "Added", "Same track", out var current), Is.True);
                 card ??= current;
                 Assert.That(current, Is.SameAs(card));
             }
-            Assert.That(card!.AccumulatedCount, Is.EqualTo(1000));
+            Assert.That(card!.AccumulatedCount, Is.EqualTo(eventCount));
             Assert.That(host.GetUsage().Transient, Is.EqualTo(1));
             Assert.That(host.GetUsage().Evicted, Is.Zero);
             Assert.That(dispatcher.Timers.Count, Is.EqualTo(1));
-            Assert.That(Text(card.Card), Does.Contain($"Added ({1000:N0})"));
-            string expected = $"… (+{997:N0})" + Environment.NewLine +
-                string.Join(Environment.NewLine, Enumerable.Repeat("• Same track", 3));
+            Assert.That(Text(card.Card), Does.Contain($"Added ({eventCount:N0})"));
+            int visible = Math.Min(3, eventCount);
+            string expected = string.Join(Environment.NewLine, Enumerable.Repeat("• Same track", visible));
+            if (eventCount > visible) expected = $"… (+{eventCount - visible:N0})" + Environment.NewLine + expected;
             Assert.That(Text(card.Card), Does.Contain(expected));
-            Assert.That(host.TryAppendNotification("queue.add", "Added", "New\nline", out _), Is.True);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "New\r\nline", out _), Is.True);
             Assert.That(Text(card.Card).Any(text => text.EndsWith("• New line", StringComparison.Ordinal)), Is.True);
             Assert.That(host.TryAppendNotification("queue.add", "Added", new string('x', 2000), out _), Is.True);
             Assert.That(Text(card.Card).Any(text => text.EndsWith("• " + new string('x', 511) + "…", StringComparison.Ordinal)), Is.True);
         }, new() { MaximumAccumulatedItems = 3 });
+    }
+
+    [Test]
+    public void AccumulatedPreviewFormattingAllocatesLessThanThePreviousBuilder()
+    {
+        const int retained = 32, eventCount = 100, samples = 1_000;
+        var accumulation = new NotificationAccumulation("preview", retained);
+        string item = new('X', 256);
+        for (int i = 0; i < eventCount; i++) accumulation.Append(item);
+
+        string BuildPreviousPreview()
+        {
+            var builder = new System.Text.StringBuilder();
+            builder.Append("… (+").Append((eventCount - retained).ToString("N0")).AppendLine(")");
+            for (int i = 0; i < retained; i++)
+            {
+                if (i != 0) builder.AppendLine();
+                builder.Append("• ").Append(item);
+            }
+            return builder.ToString();
+        }
+
+        Assert.That(accumulation.FormatMessage(), Is.EqualTo(BuildPreviousPreview()));
+        static long Allocated(Func<string> format)
+        {
+            GC.KeepAlive(format());
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < samples; i++) GC.KeepAlive(format());
+            return GC.GetAllocatedBytesForCurrentThread() - start;
+        }
+
+        long previous = Allocated(BuildPreviousPreview);
+        long current = Allocated(accumulation.FormatMessage);
+        TestContext.WriteLine($"Notification preview B/render, previous {previous / samples}, current {current / samples}");
+        Assert.That(current, Is.LessThan(previous * 0.7), "The bounded preview should allocate only its output and small formatting state.");
     }
 
     [Test]

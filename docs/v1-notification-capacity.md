@@ -151,3 +151,10 @@ groups are unaffected. Accumulation is UI-thread-owned, not a thread-safe
 event queue or a batch rendering scheduler. Use dispatcher marshaling from
 background threads; for large imports aggregate at the application boundary
 if per-event UI updates become expensive.
+
+Accumulated cards update their text immediately. Preview formatting writes into
+one output string and normalizes line endings in the contributed item, avoiding
+an intermediate buffer large enough to hold the full preview. The count, capacity,
+priority, expiry and ordinary/background placement policies are independent of
+this formatting. The portable tests exercise one card with 1, 10, 1,000 and
+10,000 events and compare preview allocations with the previous builder.

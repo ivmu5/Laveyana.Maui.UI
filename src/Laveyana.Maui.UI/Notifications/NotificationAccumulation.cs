@@ -18,8 +18,7 @@ internal sealed class NotificationAccumulation(string key, int capacity)
         }
         // A caller contributes one logical line; prevent embedded line breaks
         // from defeating the bounded preview.
-        item = item.Replace('\r', ' ').Replace('\n', ' ').Replace('\u0085', ' ')
-            .Replace('\u2028', ' ').Replace('\u2029', ' ');
+        item = item.ReplaceLineEndings(" ");
         if (_recent.Count == capacity) _recent.Dequeue();
         _recent.Enqueue(item);
         if (Count < long.MaxValue) Count++;
@@ -29,14 +28,26 @@ internal sealed class NotificationAccumulation(string key, int capacity)
 
     internal string FormatMessage()
     {
-        var lines = new System.Text.StringBuilder();
+        if (_recent.Count == 0) return string.Empty;
         long omitted = Count - _recent.Count;
-        if (omitted > 0) lines.Append("… (+").Append(omitted.ToString("N0")).AppendLine(")");
-        foreach (string item in _recent)
+        string header = omitted > 0 ? $"… (+{omitted:N0}){Environment.NewLine}" : string.Empty;
+        int length = header.Length + _recent.Count * 2 + (_recent.Count - 1) * Environment.NewLine.Length;
+        foreach (string item in _recent) length += item.Length;
+        return string.Create(length, (Header: header, Recent: _recent), static (buffer, state) =>
         {
-            if (lines.Length != 0 && lines[^1] != '\n') lines.AppendLine();
-            lines.Append("• ").Append(item);
-        }
-        return lines.ToString();
+            state.Header.AsSpan().CopyTo(buffer);
+            buffer = buffer[state.Header.Length..];
+            ReadOnlySpan<char> separator = [];
+            foreach (string item in state.Recent)
+            {
+                separator.CopyTo(buffer);
+                buffer = buffer[separator.Length..];
+                buffer[0] = '•';
+                buffer[1] = ' ';
+                item.AsSpan().CopyTo(buffer[2..]);
+                buffer = buffer[(item.Length + 2)..];
+                separator = Environment.NewLine;
+            }
+        });
     }
 }
