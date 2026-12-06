@@ -41,12 +41,17 @@ public sealed class UiWorkspaceProfileBuilder
 public sealed class UiWorkspaceBuilder
 {
     private readonly Dictionary<UiWorkspaceSlot, Func<UiWorkspaceServices, View>> _factories = [];
+    private readonly HashSet<UiWorkspaceSlot> _borrowed = [];
     private readonly List<WorkspaceProfile> _profiles = [];
     private WorkspaceProfile? _fallback;
     private (string Name, UiFiveZoneWorkspaceOptions Options)? _fiveZones;
 
-    /// <summary>Registers a factory to create one view for this slot per window.</summary>
-    public UiWorkspaceBuilder View<TView>(UiWorkspaceSlot<TView> slot, Func<UiWorkspaceServices, TView> factory) where TView : View
+    /// <summary>Registers a window-owned factory. Disposable views are released with the workspace.</summary>
+    public UiWorkspaceBuilder View<TView>(UiWorkspaceSlot<TView> slot, Func<UiWorkspaceServices, TView> factory) where TView : View =>
+        View(slot, factory, ownsView: true);
+
+    /// <summary>Registers a factory with explicit disposal ownership. Set ownsView false for DI-owned or borrowed views.</summary>
+    public UiWorkspaceBuilder View<TView>(UiWorkspaceSlot<TView> slot, Func<UiWorkspaceServices, TView> factory, bool ownsView) where TView : View
     {
         ArgumentNullException.ThrowIfNull(slot);
         ArgumentNullException.ThrowIfNull(factory);
@@ -54,6 +59,7 @@ public sealed class UiWorkspaceBuilder
             throw new ArgumentException($"A workspace slot named '{slot.Name}' is already registered.", nameof(slot));
 
         _factories.Add(slot, context => factory(context));
+        if (!ownsView) _borrowed.Add(slot);
         return this;
     }
 
@@ -103,7 +109,7 @@ public sealed class UiWorkspaceBuilder
             throw new InvalidOperationException("Workspace profile names must be distinct.");
         foreach (var profile in profiles)
             WorkspaceResolver.Validate(profile.Resolve(new UiWorkspaceViewport(1, 1, default, default)), factories);
-        return new(factories, profiles, fallback);
+        return new(factories, profiles, fallback, new(_borrowed));
     }
 
     private void SetFallback(WorkspaceProfile profile)

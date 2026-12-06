@@ -77,20 +77,32 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
     public async ValueTask DisposeAsync()
     {
         UiNavigationView? previous = null;
+        var failures = new List<Exception>();
+        void Attempt(Action action)
+        {
+            try { action(); }
+            catch (Exception failure) { failures.Add(failure); }
+        }
         try
         {
             await _owner.InvokeAsync(() =>
             {
                 previous = _active;
                 _active = null;
-                _workspace.FinishAppearance(_stack);
-                if (previous is not null) _stack.Children.Remove(previous.View);
-                if (ReferenceEquals(_outlet.Content, _stack)) _outlet.Content = null;
-                try { SetWorkspacePage(null); }
-                catch (ObjectDisposedException) { }
+                Attempt(() => _workspace.FinishAppearance(_stack));
+                if (previous is not null) Attempt(() => _stack.Children.Remove(previous.View));
+                if (ReferenceEquals(_outlet.Content, _stack)) Attempt(() => _outlet.Content = null);
+                Attempt(() =>
+                {
+                    try { SetWorkspacePage(null); }
+                    catch (ObjectDisposedException) { }
+                });
             }).ConfigureAwait(false);
         }
-        finally { await DisposePresentationAsync(previous, null).ConfigureAwait(false); }
+        catch (Exception failure) { failures.Add(failure); }
+        try { await DisposePresentationAsync(previous, null).ConfigureAwait(false); }
+        catch (Exception failure) { failures.Add(failure); }
+        if (failures.Count != 0) throw new AggregateException(failures).Flatten();
     }
 
     private void SetWorkspacePage(UiWorkspacePageOptions? options)

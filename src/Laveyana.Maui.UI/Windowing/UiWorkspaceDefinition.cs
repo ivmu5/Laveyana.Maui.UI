@@ -32,9 +32,13 @@ public sealed class UiWorkspaceDefinition
     private readonly Dictionary<UiWorkspaceSlot, Func<UiWorkspaceServices, View>> _factories;
     private readonly WorkspaceProfile[] _profiles;
     private readonly WorkspaceProfile _fallback;
+    private readonly HashSet<UiWorkspaceSlot> _borrowed;
 
     internal UiWorkspaceDefinition(Dictionary<UiWorkspaceSlot, Func<UiWorkspaceServices, View>> factories,
-        WorkspaceProfile[] profiles, WorkspaceProfile fallback) => (_factories, _profiles, _fallback) = (factories, profiles, fallback);
+        WorkspaceProfile[] profiles, WorkspaceProfile fallback, HashSet<UiWorkspaceSlot> borrowed) =>
+        (_factories, _profiles, _fallback, _borrowed) = (factories, profiles, fallback, borrowed);
+
+    internal bool OwnsView(UiWorkspaceSlot slot) => !_borrowed.Contains(slot);
 
     /// <summary>Resolves the first matching profile or the configured fallback.</summary>
     public UiWorkspaceLayoutPlan Resolve(UiWorkspaceViewport viewport, UiWorkspacePageOptions? page = null)
