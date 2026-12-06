@@ -11,6 +11,9 @@ internal sealed class ObservableStateCore : IObservableState
     private PropertyChangedEventHandler? _propertyChanged;
     private readonly Dictionary<string, ObservableProperty> _properties = new(StringComparer.Ordinal);
     private readonly List<ObservableProperty> _computed = new();
+    private readonly HashSet<object> _persistentKeys = new();
+    // Internal persistence observers are thread-safe to attach/detach and never invoke application code.
+    internal event Action<UiStateChangeSet>? PersistentCommitted;
     private readonly Dictionary<ObservableProperty, OriginalValue> _original = new();
     private readonly List<WeakReference<ObservableSubscription>> _subscriptions = new();
     private readonly Queue<UiStateChangeSet> _publications = new();
@@ -44,6 +47,7 @@ internal sealed class ObservableStateCore : IObservableState
         ArgumentNullException.ThrowIfNull(key);
         var property = new ObservableProperty<T>(this, key, initialValue, null, [], write);
         _properties.Add(key.Name, property);
+        _persistentKeys.Add(key);
         return property;
     }
 
@@ -62,6 +66,12 @@ internal sealed class ObservableStateCore : IObservableState
         _properties.Add(key.Name, property);
         _computed.Add(property);
         return property;
+    }
+
+    internal void ExcludeFromPersistence<T>(UiKey<T> key)
+    {
+        EnsureCanRegister();
+        _persistentKeys.Remove(key);
     }
 
     internal void Seal()
@@ -265,7 +275,19 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal void AcceptCommit(UiStateChangeSet? notification)
     {
-        if (notification is not null) Volatile.Write(ref _snapshot, notification.Snapshot);
+        if (notification is not null)
+        {
+            Volatile.Write(ref _snapshot, notification.Snapshot);
+            if (PersistentCommitted is { } tracked)
+            {
+                foreach (var change in notification.Changes)
+                {
+                    if (change.Key is not { } key || !_persistentKeys.Contains(key)) continue;
+                    tracked(notification);
+                    break;
+                }
+            }
+        }
         _original.Clear();
     }
 

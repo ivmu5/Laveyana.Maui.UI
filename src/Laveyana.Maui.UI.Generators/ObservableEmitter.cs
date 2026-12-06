@@ -149,6 +149,8 @@ internal static class ObservableEmitter
                     ? $", static (__LaveyanaOwner, __LaveyanaValue) => (({model.TypeName})__LaveyanaOwner).@{property.Name} = __LaveyanaValue"
                     : string.Empty;
                 source.Line($"registration.Source(ObservableKeys.@{property.Name}, this.@{property.Name}{writer});");
+                if (property.Kind.ToString().Split(',').Any(static flag => flag.Trim() == "Transient"))
+                    source.Line($"registration.ExcludeFromPersistence(ObservableKeys.@{property.Name});");
             }
             else
             {

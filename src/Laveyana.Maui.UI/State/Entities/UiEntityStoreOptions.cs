@@ -3,6 +3,10 @@ namespace Laveyana.Maui.UI.State.Entities;
 /// <summary>Controls strong retention of clean, unleased entities that can be loaded again.</summary>
 public sealed class UiEntityStoreOptions
 {
+    /// <summary>Automatically retains committed changes to generated persistent source properties.</summary>
+    /// <remarks>Opt in for stores whose loader returns initialized generated models. Collections have separate revisions.</remarks>
+    public bool TrackObservableChanges { get; init; }
+
     /// <summary>Gets the target number of strongly retained entities. Dirty entities and leases can exceed it.</summary>
     public int StrongCapacity { get; init; } = 512;
 

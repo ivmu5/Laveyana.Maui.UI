@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.State.Generated;
 
 namespace Laveyana.Maui.UI.State.Entities;
 
@@ -26,6 +27,9 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     private readonly UiLifetime _lifetime;
     private readonly Lazy<Task> _shutdown;
     private readonly int _capacity;
+    private readonly bool _trackObservable;
+    private readonly HashSet<Entry> _trackedDirty = [];
+    private TaskCompletionSource? _dirtySignal;
     private readonly double _idleTtl;
     private readonly double _keepAlive;
     private long _lastObservedTime = long.MinValue;
@@ -68,6 +72,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         if (options.IdleTimeToLive != Timeout.InfiniteTimeSpan)
             ArgumentOutOfRangeException.ThrowIfLessThan(options.IdleTimeToLive, TimeSpan.Zero);
         _capacity = options.StrongCapacity;
+        _trackObservable = options.TrackObservableChanges;
         long frequency = _clock.TimestampFrequency;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frequency);
         _keepAlive = options.KeepAlive.TotalSeconds * frequency;
@@ -85,6 +90,10 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     public int StrongCount { get { lock (_gate) return _strongCount; } }
 
     internal IEqualityComparer<TKey> KeyComparer => _comparer;
+    internal bool TracksObservableChanges => _trackObservable;
+
+    /// <summary>Gets the number of automatically tracked dirty entities, including those outside the bounded save queue.</summary>
+    public int TrackedDirtyCount { get { lock (_gate) return _trackedDirty.Count; } }
 
     /// <summary>Registers a local entity or returns the canonical entity already associated with its key.</summary>
     /// <remarks>New registrations are dirty by default. Pass false when the instance can be restored by the loader.</remarks>
@@ -92,6 +101,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     {
         ArgumentNullException.ThrowIfNull(entity);
         TKey key = GetKey(entity);
+        var trackedCore = PrepareTracking(entity);
         long sample = _clock.GetTimestamp();
         lock (_gate)
         {
@@ -109,7 +119,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
                 return existing;
             }
 
-            SetInstance(entry, entity, isDirty ? checked(++_dirtyTicket) : 0, now);
+            SetInstance(entry, entity, isDirty ? checked(++_dirtyTicket) : 0, now, trackedCore);
             entry.Load?.Result.TrySetResult(entity);
             entry.Load = null;
             Maintain(now);
@@ -226,6 +236,12 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             EnsureActive();
             if (!TryFind(key, out var entry, out var entity)) throw new KeyNotFoundException();
             entry.DirtyTicket = checked(++_dirtyTicket);
+            if (entry.TrackedCore is { } tracked && tracked.TryGetTarget(out var core))
+            {
+                entry.TrackedSnapshot = core.CaptureSnapshot();
+                entry.TrackedRevision = entry.TrackedSnapshot.Revision;
+                SignalDirty(entry);
+            }
             long now = ObserveTime(sample);
             Retain(entry, entity, now);
             Maintain(now);
@@ -256,6 +272,8 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             EnsureActive();
             if (!_registry.TryGetValue(key, out var entry) || entry.DirtyTicket != ticket) return false;
             entry.DirtyTicket = 0;
+            _trackedDirty.Remove(entry);
+            entry.TrackedSnapshot = null;
             long now = ObserveTime(sample);
             Retain(entry, entry.Strong!, now);
             Maintain(now);
@@ -326,11 +344,100 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         return false;
     }
 
-    private void SetInstance(Entry entry, TEntity entity, long dirtyTicket, long now)
+    private ObservableStateCore? PrepareTracking(TEntity entity)
+    {
+        if (!_trackObservable) return null;
+        if (entity is not IGeneratedObservableModel generated)
+            throw new ArgumentException("Automatic persistence tracking requires a generated observable model.", nameof(entity));
+        // Initialization, if needed, must run on the model owner, never under the store lock.
+        return generated.GeneratedState.TransactionCore;
+    }
+
+    private void SetInstance(Entry entry, TEntity entity, long dirtyTicket, long now, ObservableStateCore? core)
     {
         entry.Weak = new(entity);
         entry.DirtyTicket = dirtyTicket;
+        if (core is not null)
+        {
+            var initial = core.CaptureSnapshot();
+            entry.TrackedRevision = initial.Revision;
+            entry.TrackedCore = new(core);
+            var weakStore = new WeakReference<EntityStore<TKey, TEntity>>(this);
+            // Capture only the weak store and registry entry, not a second strong entity reference.
+            entry.CommitObserver = change =>
+            {
+                if (weakStore.TryGetTarget(out var store)) store.TrackCommit(entry, change.Snapshot);
+            };
+            core.PersistentCommitted += entry.CommitObserver;
+            // A commit racing registration is conservatively treated as dirty.
+            var latest = core.CaptureSnapshot();
+            if (latest.Revision != initial.Revision)
+            {
+                entry.TrackedRevision = latest.Revision;
+                entry.DirtyTicket = checked(++_dirtyTicket);
+            }
+            if (entry.DirtyTicket != 0)
+            {
+                entry.TrackedSnapshot = latest;
+                SignalDirty(entry);
+            }
+        }
         Retain(entry, entity, now);
+    }
+
+    private void TrackCommit(Entry entry, UiStateSnapshot snapshot)
+    {
+        lock (_gate)
+        {
+            if (_disposed || !entry.TryGetTarget(out var entity) ||
+                snapshot.Revision <= entry.TrackedRevision) return;
+            entry.TrackedRevision = snapshot.Revision;
+            entry.TrackedSnapshot = snapshot;
+            entry.DirtyTicket = checked(++_dirtyTicket);
+            // No clock, user callbacks or queue locks on the model's commit path.
+            Retain(entry, entity, _lastObservedTime);
+            SignalDirty(entry);
+        }
+    }
+
+    private void SignalDirty(Entry entry)
+    {
+        _trackedDirty.Add(entry);
+        _dirtySignal?.TrySetResult();
+        _dirtySignal = null;
+    }
+
+    internal sealed record TrackedWrite(TKey Key, long Ticket, UiStateSnapshot Snapshot);
+
+    internal TrackedWrite[] CaptureTrackedDirty(int maximum)
+    {
+        lock (_gate)
+        {
+            EnsureActive();
+            return _trackedDirty.Take(maximum)
+                .Select(static entry => new TrackedWrite(entry.Key, entry.DirtyTicket, entry.TrackedSnapshot!)).ToArray();
+        }
+    }
+
+    internal TrackedWrite? CaptureTrackedDirty(TKey key)
+    {
+        lock (_gate)
+        {
+            EnsureActive();
+            return _registry.TryGetValue(key, out var entry) && _trackedDirty.Contains(entry)
+                ? new(entry.Key, entry.DirtyTicket, entry.TrackedSnapshot!) : null;
+        }
+    }
+
+    internal Task WaitForTrackedDirtyAsync(CancellationToken token)
+    {
+        lock (_gate)
+        {
+            EnsureActive();
+            if (_trackedDirty.Count != 0) return Task.CompletedTask;
+            _dirtySignal ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _dirtySignal.Task.WaitAsync(token);
+        }
     }
 
     private void Retain(Entry entry, TEntity entity, long now)
@@ -466,14 +573,15 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             var instance = await _loader!(entry.Key, token).ConfigureAwait(false);
             if (instance is not null && !_comparer.Equals(entry.Key, GetKey(instance)))
                 throw new InvalidOperationException("The loader returned an entity with a different key.");
+            var trackedCore = instance is null ? null : PrepareTracking(instance);
             long sample = _clock.GetTimestamp();
             lock (_gate)
             {
                 if (_disposed || entry.Load != flight) return;
-                entry.Load = null;
                 long now = ObserveTime(sample);
                 if (instance is null) _registry.Remove(entry.Key);
-                else SetInstance(entry, instance, 0, now);
+                else SetInstance(entry, instance, 0, now, trackedCore);
+                entry.Load = null;
                 flight.Result.TrySetResult(instance);
                 Maintain(now);
             }
@@ -512,6 +620,12 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         {
             _disposed = true;
             active = _activeLoads.ToArray();
+            foreach (var entry in _registry.Values)
+                if (entry.TrackedCore is { } weak && weak.TryGetTarget(out var core))
+                    core.PersistentCommitted -= entry.CommitObserver;
+            _trackedDirty.Clear();
+            _dirtySignal?.TrySetResult();
+            _dirtySignal = null;
             _registry.Clear();
             _evictable.Clear();
             _weak.Clear();
@@ -534,6 +648,10 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         internal int Leases;
         internal long LastAccess;
         internal long DirtyTicket;
+        internal long TrackedRevision;
+        internal UiStateSnapshot? TrackedSnapshot;
+        internal WeakReference<ObservableStateCore>? TrackedCore;
+        internal Action<UiStateChangeSet>? CommitObserver;
 
         internal bool TryGetTarget([NotNullWhen(true)] out TEntity? entity)
         {

@@ -1,0 +1,198 @@
+using Laveyana.Maui.UI.State;
+using Laveyana.Maui.UI.State.Entities;
+using Laveyana.Maui.UI.State.Persistence;
+using Laveyana.Maui.UI.State.Transactions;
+using NUnit.Framework;
+
+namespace Laveyana.Maui.UI.Core.Tests;
+
+[TestFixture]
+public sealed class AutomaticPersistenceTests
+{
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
+    [Test]
+    public void CleanWeakEntityIsPinnedByPersistentCommitBeforeUserNotifications()
+    {
+        var store = CreateStore();
+        try
+        {
+            var model = store.Register(new PersistedTrack { Id = 1 }, isDirty: false);
+            Assert.That(store.StrongCount, Is.Zero);
+            model.Progress = 7;
+            Assert.That(store.TrackedDirtyCount, Is.Zero);
+            using var observer = ((IObservableState)model).Subscribe(change =>
+            {
+                Assert.That(store.TryGetDirtyTicket(1, out _), Is.True);
+                throw new InvalidOperationException("User observer failed.");
+            });
+            Assert.Throws<AggregateException>(() => model.Title = "changed");
+            Assert.That(store.StrongCount, Is.EqualTo(1));
+            Assert.That(store.TrackedDirtyCount, Is.EqualTo(1));
+            Assert.That(store.TryEvict(1), Is.False);
+            Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+            Assert.That(store.MarkSaved(1, ticket), Is.True);
+            Assert.That(store.StrongCount, Is.Zero);
+        }
+        finally { store.DisposeAsync().AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
+    }
+
+    [Test]
+    public void NoOpBatchAndRolledBackTransactionDoNotMarkDirty()
+    {
+        var store = CreateStore();
+        try
+        {
+            var model = store.Register(new PersistedTrack { Id = 1 }, isDirty: false);
+            using (((IObservableState)model).BeginUpdate())
+            {
+                model.Title = "temporary";
+                model.Title = "initial";
+            }
+            Assert.That(store.TrackedDirtyCount, Is.Zero);
+            using var transaction = new UiRamContext().BeginTransaction();
+            var failed = transaction.Set(model, PersistedTrack.ObservableKeys.Title, "rejected")
+                .Validate(() => false, "reject").Commit();
+            Assert.That(failed.Status, Is.EqualTo(UiResultStatus.Failed));
+            Assert.That(store.TrackedDirtyCount, Is.Zero);
+            using var accepted = new UiRamContext().BeginTransaction();
+            Assert.That(accepted.Set(model, PersistedTrack.ObservableKeys.Title, "accepted").Commit().Status,
+                Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(store.TrackedDirtyCount, Is.EqualTo(1));
+        }
+        finally { store.DisposeAsync().AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
+    }
+
+    [Test]
+    public void BoundedQueueAutomaticallyDrainsAllDirtyEntitiesAndCoalescesLatestRevision()
+    {
+        var store = CreateStore();
+        try
+        {
+            var provider = new Provider();
+            var saver = CreateSaver(store, provider);
+            var one = store.Register(new PersistedTrack { Id = 1 });
+            var two = store.Register(new PersistedTrack { Id = 2 });
+            one.Title = "old";
+            one.Title = "latest";
+            two.Title = "second";
+            Assert.That(store.TrackedDirtyCount, Is.EqualTo(2));
+            Assert.That(saver.IsFlushDue, Is.True);
+            Assert.That(saver.PendingCount, Is.Zero);
+            for (int i = 0; i < 2; i++)
+                Assert.That(saver.FlushAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Value.Saved.Count, Is.EqualTo(1));
+            Assert.That(provider.Writes[1].Snapshot, Is.EqualTo("latest"));
+            Assert.That(provider.Writes[2].Snapshot, Is.EqualTo("second"));
+            Assert.That(store.TrackedDirtyCount, Is.Zero);
+            Assert.That(saver.HasPendingChanges, Is.False);
+        }
+        finally { store.DisposeAsync().AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
+    }
+
+    [Test]
+    public void OlderAcknowledgementCannotClearNewCommitAndFailureRetainsOverflow()
+    {
+        var store = CreateStore();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var provider = new Provider();
+            var saver = CreateSaver(store, provider);
+            var model = store.Register(new PersistedTrack { Id = 1 });
+            model.Title = "old";
+            provider.BeforeSave = async () => { entered.TrySetResult(); await release.Task; };
+            var first = saver.FlushAsync();
+            entered.Task.WaitAsync(Deadline).GetAwaiter().GetResult();
+            model.Title = "new";
+            store.Register(new PersistedTrack { Id = 2 });
+            release.TrySetResult();
+            Assert.That(first.WaitAsync(Deadline).GetAwaiter().GetResult().Value.Saved.Single().IsCurrent, Is.False);
+            provider.BeforeSave = null;
+            provider.Fail = true;
+            Assert.That(saver.FlushAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Failed));
+            Assert.That(store.TrackedDirtyCount, Is.EqualTo(2));
+            provider.Fail = false;
+            for (int i = 0; i < 2; i++)
+                Assert.That(saver.FlushAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(provider.Writes[1].Snapshot, Is.EqualTo("new"));
+            Assert.That(store.TrackedDirtyCount, Is.Zero);
+        }
+        finally
+        {
+            release.TrySetResult();
+            store.DisposeAsync().AsTask().WaitAsync(Deadline).GetAwaiter().GetResult();
+        }
+    }
+
+    [Test]
+    public void AutomaticLoopWakesOnCommitAndCanBeCancelledWithoutPolling()
+    {
+        var store = CreateStore();
+        using var stop = new CancellationTokenSource();
+        Task<UiResult<int>>? loop = null;
+        try
+        {
+            var provider = new Provider();
+            var saver = CreateSaver(store, provider);
+            var model = store.Register(new PersistedTrack { Id = 1 }, isDirty: false);
+            var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            saver.Saved += (_, _) => saved.TrySetResult();
+            loop = saver.RunAutoSaveAsync(TimeSpan.Zero, stop.Token);
+            Assert.That(loop.IsCompleted, Is.False);
+            model.Title = "automatic";
+            saved.Task.WaitAsync(Deadline).GetAwaiter().GetResult();
+            Assert.That(store.TrackedDirtyCount, Is.Zero);
+            Assert.That(provider.Writes[1].Snapshot, Is.EqualTo("automatic"));
+            stop.Cancel();
+            Assert.That(loop.WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Cancelled));
+        }
+        finally
+        {
+            stop.Cancel();
+            if (loop is not null) loop.WaitAsync(Deadline).GetAwaiter().GetResult();
+            store.DisposeAsync().AsTask().WaitAsync(Deadline).GetAwaiter().GetResult();
+        }
+    }
+
+    private static EntityStore<int, PersistedTrack> CreateStore() =>
+        new(new() { TrackObservableChanges = true, StrongCapacity = 0 },
+            static (id, _) => ValueTask.FromResult<PersistedTrack?>(new PersistedTrack { Id = id }));
+
+    private static UiQueuedEntitySaver<int, PersistedTrack, string> CreateSaver(EntityStore<int, PersistedTrack> store, Provider provider) =>
+        new(store, provider, new() { Capacity = 1, MaximumBatch = 1, FlushThreshold = 1 },
+            static snapshot => snapshot.Get(PersistedTrack.ObservableKeys.Title));
+
+    private sealed class Provider : IUiEntityPersistenceProvider<int, string>
+    {
+        internal Dictionary<int, UiEntityWrite<int, string>> Writes { get; } = [];
+        internal Func<Task>? BeforeSave { get; set; }
+        internal bool Fail { get; set; }
+
+        public ValueTask<UiResult<UiStoredEntity<string>?>> LoadAsync(int key, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(UiResult<UiStoredEntity<string>?>.Success(null));
+
+        public async ValueTask<UiResult<IReadOnlyList<UiEntitySaveAck<int>>>> SaveAsync(
+            IReadOnlyList<UiEntityWrite<int, string>> writes, CancellationToken cancellationToken)
+        {
+            if (BeforeSave is { } before) await before().WaitAsync(cancellationToken);
+            if (Fail) return UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Failure(new UiError("test.fail", "Failed"));
+            foreach (var write in writes) Writes[write.Key] = write;
+            return UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Success(
+                writes.Select(static write => new UiEntitySaveAck<int>(write.Key, write.Revision, write.DirtyTicket)).ToArray());
+        }
+
+        public ValueTask<UiResult<long>> DeleteAsync(UiEntityDelete<int> deletion, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+}
+
+[ObservableObject, Entity]
+internal sealed partial class PersistedTrack
+{
+    [EntityKey] public int Id { get; init; }
+    [Observable] public partial string Title { get; set; } = "initial";
+    [Observable, Transient] public partial int Progress { get; set; }
+    [Computed(nameof(Compute), nameof(Progress))] public partial int DoubleProgress { get; }
+    private int Compute() => Progress * 2;
+}
