@@ -403,16 +403,19 @@ public sealed class EntityStoreTests
     {
         EntityStore<int, Entity> store = null!;
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int rejected = 0;
         store = new EntityStore<int, Entity>(loader: async (id, token) =>
         {
             using var registration = token.Register(() =>
             {
-                try { store.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+                try { _ = store.DisposeAsync(); }
                 catch (InvalidOperationException) { Interlocked.Increment(ref rejected); }
+                finally { leave.TrySetResult(); }
             });
             ready.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
+            await leave.Task;
+            token.ThrowIfCancellationRequested();
             return new Entity(id);
         });
         var load = store.GetAsync(1).AsTask();
