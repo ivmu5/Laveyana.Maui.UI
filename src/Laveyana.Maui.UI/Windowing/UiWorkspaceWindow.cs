@@ -536,6 +536,9 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     private static async Task<Exception?> ReleaseViewAsync(View view)
     {
+        var previous = CurrentShutdown.Value;
+        var frame = new ShutdownFrame();
+        CurrentShutdown.Value = frame;
         try
         {
             if (view is IAsyncDisposable asynchronous) await asynchronous.DisposeAsync().ConfigureAwait(false);
@@ -543,6 +546,11 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
             return null;
         }
         catch (Exception failure) { return failure; }
+        finally
+        {
+            frame.Close();
+            CurrentShutdown.Value = previous;
+        }
     }
 
     private void CollectReleases(List<Exception> failures)

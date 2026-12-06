@@ -26,7 +26,7 @@ must handle their own continuation affinity.
 
 RequestStop is non-joining and safe in workspace/managed-navigation callbacks.
 An external owner awaits DisposeAsync, sharing one completion. Public joins
-from layout, navigation or shutdown callbacks are rejected rather than
+from layout, navigation, owned-view disposal or shutdown callbacks are rejected rather than
 deadlocking. Navigation is stopped and joined before visual teardown; clearing
 page options during shutdown detaches sections without constructing a fallback
 profile. The window attempts each independent visual teardown operation even

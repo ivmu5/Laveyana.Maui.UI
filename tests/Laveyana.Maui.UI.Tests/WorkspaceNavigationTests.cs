@@ -115,6 +115,40 @@ public sealed class WorkspaceNavigationTests
         Assert.That(sections.Select(item => item.Disposed), Is.All.EqualTo(1));
     }
 
+    [Test]
+    public async Task ManagedShutdownDetachesPageSectionsWithoutConstructingUnneededPermanentViews()
+    {
+        await using var services = new ServiceCollection().AddLaveyanaUiCore().BuildServiceProvider();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var outlet = new ContentView();
+        var tools = new UiWorkspaceSlot<TrackingLabel>("tools");
+        int permanentCreations = 0;
+        var definition = new UiWorkspaceBuilder().View(UiWorkspaceSlots.Content, _ => outlet)
+            .View(tools, _ => { permanentCreations++; return new TrackingLabel(); })
+            .Fallback("normal", profile => profile.Grid([GridLength.Star], [GridLength.Star, GridLength.Star])
+                .Place(new(UiWorkspaceSlots.Content)).Place(new(tools, Column: 1))).Build();
+        var dispatcher = new ImmediateDispatcher();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()), application, dispatcher);
+        var page = new TrackingLabel();
+        var section = new TrackingLabel();
+        var presenter = new UiWorkspaceNavigationPresenter(workspace, outlet, dispatcher,
+            _ => new(page, new UiWorkspacePageOptions().Section(tools, section)));
+        var navigation = workspace.UseNavigation(new UiNavigationScope(presenter));
+        var key = new UiPageKey<int>("test");
+        Assert.That((await navigation.NavigateAsync(key.At(1))).Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That(workspace.Resize(new(900, 600, DevicePlatform.WinUI, DeviceIdiom.Desktop)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(permanentCreations, Is.Zero);
+        Assert.That(section.Parent, Is.Not.Null);
+        await workspace.DisposeAsync();
+        Assert.That(permanentCreations, Is.Zero);
+        Assert.That(page.Disposed, Is.EqualTo(1));
+        Assert.That(section.Disposed, Is.EqualTo(1));
+        Assert.That(page.Parent, Is.Null);
+        Assert.That(section.Parent, Is.Null);
+        Assert.That(outlet.Content, Is.Null);
+    }
+
     private sealed class TrackingLabel : Label, IDisposable
     {
         public int Disposed { get; private set; }

@@ -515,7 +515,13 @@ public sealed class WorkspaceWindowTests
         await using var services = Host();
         await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first = new AsyncView(release.Task);
+        UiWorkspaceWindow? owner = null;
+        int rejected = 0;
+        var first = new AsyncView(release.Task, () =>
+        {
+            Assert.Throws<InvalidOperationException>(() => owner!.DisposeAsync());
+            rejected++;
+        });
         var slot = new UiWorkspaceSlot<AsyncView>("async");
         var last = new UiWorkspaceSlot<View>("last");
         int creates = 0;
@@ -525,6 +531,7 @@ public sealed class WorkspaceWindowTests
             .Fallback("default", profile => profile.Grid([GridLength.Star], [GridLength.Star, GridLength.Star])
                 .Place(new(slot)).Place(new(last, Column: 1))).Build();
         var workspace = new UiWorkspaceFactory(definition).Attach(new Window(new ContentPage()), application, new InlineDispatcher());
+        owner = workspace;
         Task? shutdown = null;
         try
         {
@@ -542,6 +549,7 @@ public sealed class WorkspaceWindowTests
             await (shutdown ?? workspace.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
         }
         Assert.That(first.Disposals, Is.EqualTo(1));
+        Assert.That(rejected, Is.EqualTo(1));
         Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.True);
     }
 
@@ -556,10 +564,10 @@ public sealed class WorkspaceWindowTests
         }
     }
 
-    private sealed class AsyncView(Task gate) : ContentView, IAsyncDisposable
+    private sealed class AsyncView(Task gate, Action afterGate) : ContentView, IAsyncDisposable
     {
         internal int Disposals;
-        public async ValueTask DisposeAsync() { Disposals++; await gate; }
+        public async ValueTask DisposeAsync() { Disposals++; await gate; afterGate(); }
     }
 
     private sealed class Release(Action dispose) : IDisposable

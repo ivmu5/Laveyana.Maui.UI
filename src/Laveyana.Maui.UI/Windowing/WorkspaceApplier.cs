@@ -75,7 +75,7 @@ internal sealed class WorkspaceApplier
             foreach (var item in newViews.Values.Concat(newPageViews).Reverse())
             {
                 Attempt(errors, () => DetachFrame(item));
-                Attempt(errors, () => item.Frame.Children.Remove(item.View));
+                Attempt(errors, () => DetachView(item));
                 if (item.Owned && release is not null) Attempt(errors, () => release(item.View));
             }
             if (errors.Count > 1)
@@ -189,25 +189,26 @@ internal sealed class WorkspaceApplier
         }
         catch (Exception failure)
         {
-            try
-            {
-                foreach (var state in oldViews) state.DetachIfMoved();
-                foreach (var item in retired)
-                    if (!item.Frame.Children.Contains(item.View)) item.Frame.Children.Add(item.View);
-                foreach (var state in oldGrids) state.Restore();
-                foreach (var state in oldViews.OrderBy(static state => state.Index)) state.Restore();
-                foreach (var item in createdViews) item.Frame.Children.Clear();
-                foreach (var layer in input)
+            var errors = new List<Exception> { failure };
+            foreach (var state in oldViews) Attempt(errors, state.DetachIfMoved);
+            foreach (var item in retired)
+                Attempt(errors, () =>
                 {
-                    layer.Layer.InputTransparent = layer.InputTransparent;
-                    layer.Layer.CascadeInputTransparent = layer.CascadeInputTransparent;
-                    layer.Layer.IsEnabled = layer.IsEnabled;
-                }
+                    if (!item.Frame.Children.Contains(item.View)) item.Frame.Children.Add(item.View);
+                });
+            foreach (var state in oldGrids) Attempt(errors, state.Restore);
+            foreach (var state in oldViews.OrderBy(static state => state.Index)) Attempt(errors, state.Restore);
+            foreach (var item in createdViews) Attempt(errors, () => DetachView(item));
+            foreach (var layer in input)
+            {
+                Attempt(errors, () => layer.Layer.InputTransparent = layer.InputTransparent);
+                Attempt(errors, () => layer.Layer.CascadeInputTransparent = layer.CascadeInputTransparent);
+                Attempt(errors, () => layer.Layer.IsEnabled = layer.IsEnabled);
             }
-            catch (Exception rollback)
+            if (errors.Count != 1)
             {
                 _faulted = true;
-                throw new AggregateException("Applying and restoring the workspace both failed.", failure, rollback);
+                throw new AggregateException("Applying and restoring the workspace both failed.", errors);
             }
             throw;
         }
@@ -244,7 +245,7 @@ internal sealed class WorkspaceApplier
         foreach (var active in _active.Values.Reverse())
             Attempt(failures, () => DetachFrame(active.Item));
         foreach (var item in _pageViews.Values)
-            Attempt(failures, () => item.Frame.Children.Remove(item.View));
+            Attempt(failures, () => DetachView(item));
         _pageViews.Clear();
         _active.Clear();
         _grids.Clear();
@@ -256,13 +257,18 @@ internal sealed class WorkspaceApplier
         foreach (var item in _views.Values.Reverse())
         {
             Attempt(failures, () => DetachFrame(item));
-            Attempt(failures, () => item.Frame.Children.Remove(item.View));
+            Attempt(failures, () => DetachView(item));
             if (item.Owned) Attempt(failures, () => release(item.View));
         }
         _views.Clear();
         _floatingBelowModal.Clear();
         foreach (var child in Root.Children.ToArray())
             Attempt(failures, () => Root.Children.Remove(child));
+    }
+
+    private static void DetachView(SlotView item)
+    {
+        if (item.Frame.Children.Contains(item.View)) item.Frame.Children.Remove(item.View);
     }
 
     private static void DetachFrame(SlotView item)
