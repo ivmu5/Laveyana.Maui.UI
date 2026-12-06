@@ -150,7 +150,8 @@ public sealed class UiAndroidInputAdapter : IDisposable
             bool systemBack = input.Source is UiInputSource.SystemBack or UiInputSource.PredictiveBack;
             if (systemBack) _routingSystemBack = false;
             if (result.Status == UiInputStatus.Failed) LastError = result.Error;
-            if (result.Status == UiInputStatus.NotHandled && (systemBack || input.Action == UiInputAction.Back)) PassToPlatform();
+            if (result.Status == UiInputStatus.NotHandled &&
+                (systemBack || input.Action == UiInputAction.Back && input.Gesture != UiInputGesture.Escape)) PassToPlatform();
         });
     }
 
@@ -180,7 +181,7 @@ public sealed class UiAndroidInputAdapter : IDisposable
             return;
         }
         _routingSystemBack = true;
-        try { await DispatchAsync(new(action, source)); }
+        try { await DispatchAsync(new UiInputRequest(action, source) { Gesture = UiInputGesture.SystemBack }); }
         catch (Exception failure)
         {
             _routingSystemBack = false;

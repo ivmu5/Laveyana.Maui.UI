@@ -174,11 +174,11 @@ public sealed class UiInputRouterTests
         Assert.That(tracker.Release(UiInputGesture.MouseBack), Is.True);
         Assert.That(tracker.Release(UiInputGesture.MouseBack), Is.False);
         clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.That(requests, Is.EqualTo(new[] { new UiInputRequest(UiInputAction.Back, UiInputSource.Mouse) }));
+        Assert.That(requests, Is.EqualTo(new[] { new UiInputRequest(UiInputAction.Back, UiInputSource.Mouse) { Gesture = UiInputGesture.MouseBack } }));
 
         tracker.Press(UiInputGesture.AltLeft, UiInputSource.Keyboard);
         clock.Advance(TimeSpan.FromMilliseconds(600));
-        Assert.That(requests.Last(), Is.EqualTo(new UiInputRequest(UiInputAction.Home, UiInputSource.Keyboard)));
+        Assert.That(requests.Last(), Is.EqualTo(new UiInputRequest(UiInputAction.Home, UiInputSource.Keyboard) { Gesture = UiInputGesture.AltLeft }));
         tracker.Press(UiInputGesture.AltLeft, UiInputSource.Keyboard, repeat: true);
         tracker.Release(UiInputGesture.AltLeft);
         clock.Advance(TimeSpan.FromSeconds(1));
@@ -205,7 +205,7 @@ public sealed class UiInputRouterTests
         clock.Advance(TimeSpan.FromSeconds(2));
         Assert.That(seen, Is.Empty);
         tracker.Release(UiInputGesture.SystemBack);
-        Assert.That(seen, Is.EqualTo(new[] { new UiInputRequest(UiInputAction.Back, UiInputSource.PredictiveBack) }));
+        Assert.That(seen, Is.EqualTo(new[] { new UiInputRequest(UiInputAction.Back, UiInputSource.PredictiveBack) { Gesture = UiInputGesture.SystemBack } }));
     }
 
     [Test]
@@ -222,8 +222,80 @@ public sealed class UiInputRouterTests
         Assert.That(tracker.Press(UiInputGesture.MouseBack, UiInputSource.Mouse), Is.False);
         Assert.That(tracker.Press(UiInputGesture.Escape, UiInputSource.Keyboard), Is.True);
         Assert.That(tracker.Release(UiInputGesture.Escape), Is.True);
-        Assert.That(seen, Is.EqualTo(new[] { new UiInputRequest(UiInputAction.Refresh, UiInputSource.Keyboard) }));
+        Assert.That(seen, Is.EqualTo(new[] { new UiInputRequest(UiInputAction.Refresh, UiInputSource.Keyboard) { Gesture = UiInputGesture.Escape } }));
         Assert.That(router.Resolve(UiInputGesture.AltRight), Is.EqualTo(UiInputAction.Forward));
+    }
+
+    [Test]
+    public async Task EscapeDismissesLayersThenNavigatesBackWithoutChangingExplicitCancel()
+    {
+        var router = new UiInputRouter(new ImmediateDispatcher());
+        await using var main = new UiNavigationScope(new Presenter(), new() { Mode = UiNavigationMode.History, HomePage = Page.At(0) });
+        var childPresenter = new Presenter();
+        var child = main.CreateChild(childPresenter, new() { Mode = UiNavigationMode.History });
+        await main.NavigateAsync(Page.At(1));
+        await main.NavigateAsync(Page.At(2));
+        await child.NavigateAsync(Page.At(7));
+        await child.NavigateAsync(Page.At(8));
+        using var nested = router.RegisterNavigation(UiInputLayer.NestedScope, child);
+        using var parent = router.RegisterNavigation(UiInputLayer.PageScope, main);
+        using var home = router.RegisterHome(main);
+        bool modalOpen = true, editorOpen = true;
+        using var modal = router.Register(UiInputLayer.Modal, (_, _) =>
+        {
+            if (!modalOpen) return ValueTask.FromResult(default(UiInputOutcome));
+            modalOpen = false;
+            return ValueTask.FromResult(Handled);
+        });
+        using var focus = router.Register(UiInputLayer.Focus, (_, _) =>
+        {
+            if (!editorOpen) return ValueTask.FromResult(default(UiInputOutcome));
+            editorOpen = false;
+            return ValueTask.FromResult(Handled);
+        });
+        var escape = new UiInputRequest(router.Resolve(UiInputGesture.Escape)!.Value, UiInputSource.Keyboard)
+            { Gesture = UiInputGesture.Escape };
+        Assert.That(escape.Action, Is.EqualTo(UiInputAction.Back));
+        Assert.That((await router.RouteAsync(escape)).Status, Is.EqualTo(UiInputStatus.Handled));
+        Assert.That(modalOpen, Is.False);
+        Assert.That(editorOpen, Is.True);
+        Assert.That((await router.RouteAsync(escape)).Status, Is.EqualTo(UiInputStatus.Handled));
+        Assert.That(editorOpen, Is.False);
+        Assert.That(child.Snapshot.Current!.Page.Get(Page), Is.EqualTo(8));
+        Assert.That((await router.RouteAsync(new(UiInputAction.Cancel))).Status, Is.EqualTo(UiInputStatus.NotHandled));
+        Assert.That((await router.RouteAsync(escape)).Status, Is.EqualTo(UiInputStatus.Handled));
+        Assert.That(child.Snapshot.Current!.Page.Get(Page), Is.EqualTo(7));
+        childPresenter.AllowLeaving = false;
+        Assert.That((await router.RouteAsync(escape)).Status, Is.EqualTo(UiInputStatus.Cancelled));
+        Assert.That(main.Snapshot.Current!.Page.Get(Page), Is.EqualTo(2));
+        childPresenter.AllowLeaving = true;
+        Assert.That((await router.RouteAsync(escape)).Status, Is.EqualTo(UiInputStatus.Handled));
+        Assert.That(main.Snapshot.Current!.Page.Get(Page), Is.EqualTo(1));
+        Assert.That((await router.RouteAsync(escape)).Status, Is.EqualTo(UiInputStatus.Handled));
+        Assert.That(main.Snapshot.Current!.Page.Get(Page), Is.Zero);
+    }
+
+    [Test]
+    public void EscapeHoldAndKeyboardRepeatNeverTriggerHomeOrDuplicateBack()
+    {
+        var clock = new FakeTimeProvider();
+        var router = new UiInputRouter(new ImmediateDispatcher());
+        var seen = new List<UiInputRequest>();
+        using var tracker = new UiInputPressTracker(router, clock, submit: input =>
+        {
+            seen.Add(input);
+            return ValueTask.CompletedTask;
+        });
+        Assert.That(tracker.Press(UiInputGesture.Escape, UiInputSource.Keyboard), Is.True);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.That(seen, Is.Empty);
+        tracker.Press(UiInputGesture.Escape, UiInputSource.Keyboard, repeat: true);
+        Assert.That(tracker.Release(UiInputGesture.Escape), Is.True);
+        Assert.That(tracker.Release(UiInputGesture.Escape), Is.False);
+        Assert.That(seen, Is.EqualTo(new[]
+        {
+            new UiInputRequest(UiInputAction.Back, UiInputSource.Keyboard) { Gesture = UiInputGesture.Escape }
+        }));
     }
 
     private sealed class Presenter : IUiNavigationPresenter

@@ -87,7 +87,11 @@ public enum UiInputStatus
 }
 
 /// <summary>Contains the resolved action and its origin.</summary>
-public readonly record struct UiInputRequest(UiInputAction Action, UiInputSource Source = UiInputSource.Programmatic);
+public readonly record struct UiInputRequest(UiInputAction Action, UiInputSource Source = UiInputSource.Programmatic)
+{
+    /// <summary>Gets the physical binding, when known. Programmatic and accessibility commands may omit it.</summary>
+    public UiInputGesture? Gesture { get; init; }
+}
 
 /// <summary>Contains the outcome of an input action and any modeled error.</summary>
 public readonly record struct UiInputOutcome(UiInputStatus Status, UiError? Error = null);
@@ -116,7 +120,7 @@ public sealed class UiInputRouter
     {
         UiInputGesture.MouseBack or UiInputGesture.AltLeft or UiInputGesture.SystemBack => UiInputAction.Back,
         UiInputGesture.MouseForward or UiInputGesture.AltRight => UiInputAction.Forward,
-        UiInputGesture.Escape => UiInputAction.Cancel,
+        UiInputGesture.Escape => UiInputAction.Back,
         _ => null,
     };
 
@@ -150,7 +154,8 @@ public sealed class UiInputRouter
     /// <summary>Offers an input to each active layer until a target handles, cancels, or fails it.</summary>
     public async ValueTask<UiInputOutcome> RouteAsync(UiInputRequest input, CancellationToken cancellationToken = default)
     {
-        if (!Enum.IsDefined(input.Action) || !Enum.IsDefined(input.Source)) throw new ArgumentOutOfRangeException(nameof(input));
+        if (!Enum.IsDefined(input.Action) || !Enum.IsDefined(input.Source) ||
+            input.Gesture is { } gesture && !Enum.IsDefined(gesture)) throw new ArgumentOutOfRangeException(nameof(input));
         Target[] targets;
         lock (_gate) targets = _targets.AsEnumerable().Reverse().OrderBy(target => target.Layer).ToArray();
         try

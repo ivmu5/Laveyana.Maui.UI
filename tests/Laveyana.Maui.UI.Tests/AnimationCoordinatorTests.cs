@@ -150,6 +150,70 @@ public sealed class AnimationCoordinatorTests
         Assert.That(source.Active, Is.False);
     }
 
+    [Test]
+    public void FaultedActivityDoesNotInterruptHealthyFramesAndCanExplicitlyResume()
+    {
+        var source = new TestFrames();
+        using var animation = new UiAnimationCoordinator(new ImmediateDispatcher(), source.Start);
+        int failed = 0, healthy = 0;
+        bool fail = true;
+        using var bad = animation.TrackFrames(_ =>
+        {
+            failed++;
+            if (fail) throw new InvalidOperationException("spectrum failed");
+        });
+        using var good = animation.TrackFrames(_ => healthy++);
+        source.Tick(1);
+        source.Tick(2);
+        Assert.That(failed, Is.EqualTo(1));
+        Assert.That(healthy, Is.EqualTo(2));
+        Assert.That(animation.FailedFrameCallbacks, Is.EqualTo(1));
+        Assert.That(animation.LastFrameError?.Code, Is.EqualTo("render.callback"));
+        Assert.That(source.Active, Is.True);
+
+        fail = false;
+        bad.Resume();
+        source.Tick(3);
+        Assert.That(failed, Is.EqualTo(2));
+        Assert.That(healthy, Is.EqualTo(3));
+        animation.Visibility.Update(active: false);
+        Assert.That(source.Active, Is.False);
+        animation.Visibility.Update(active: true);
+        source.Tick(4);
+        Assert.That(failed, Is.EqualTo(3));
+        Assert.That(healthy, Is.EqualTo(4));
+    }
+
+    [Test]
+    public async Task FailedFiniteMotionFaultsItsTaskWithoutInterruptingOtherActivities()
+    {
+        var source = new TestFrames();
+        using var animation = new UiAnimationCoordinator(new ImmediateDispatcher(), source.Start);
+        var view = new Label();
+        var motion = animation.AnimateAsync(view, "faulting", progress =>
+        {
+            if (progress > 0) throw new InvalidOperationException("motion failed");
+        }, TimeSpan.FromSeconds(1), Easing.Linear);
+        int healthy = 0;
+        using var frames = animation.TrackFrames(_ => healthy++);
+        source.Tick(1);
+        source.Tick(1.5);
+        Assert.That(motion.IsFaulted, Is.True);
+        Assert.That((await ObserveFailure(motion)).Message, Is.EqualTo("motion failed"));
+        source.Tick(2);
+        Assert.That(healthy, Is.EqualTo(3));
+        Assert.That(animation.FailedFrameCallbacks, Is.Zero);
+        frames.Dispose();
+        Assert.That(source.Active, Is.False);
+
+        static async Task<Exception> ObserveFailure(Task task)
+        {
+            try { await task; }
+            catch (Exception failure) { return failure; }
+            throw new AssertionException("Expected a failed motion.");
+        }
+    }
+
     private sealed class ImmediateDispatcher : IUiDispatcher
     {
         public bool IsDispatchRequired => false;

@@ -39,9 +39,10 @@ public sealed class UiInputPressTracker : IDisposable
         if (_router.Resolve(gesture) is not { } action) return false;
         if (repeat) return true;
 
-        var held = new HeldGesture(gesture, new(action, source), _clock.GetTimestamp());
+        var held = new HeldGesture(gesture, new UiInputRequest(action, source) { Gesture = gesture }, _clock.GetTimestamp());
         _pending.Add(gesture, held);
-        if (action == UiInputAction.Back && source is UiInputSource.Mouse or UiInputSource.Keyboard or UiInputSource.Control)
+        if (action == UiInputAction.Back && gesture != UiInputGesture.Escape &&
+            source is UiInputSource.Mouse or UiInputSource.Keyboard or UiInputSource.Control)
         {
             held.CanHold = true;
             held.Timer = _clock.CreateTimer(_ => _ = CompleteHoldAsync(held), null, _hold, Timeout.InfiniteTimeSpan);
