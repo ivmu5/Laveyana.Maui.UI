@@ -218,6 +218,50 @@ public sealed class UiScopeTests
     }
 
     [Test]
+    public async Task AServiceDisposerCannotAwaitItsOwnScopeOrAnAncestor()
+    {
+        await using var host = CreateHost();
+        await using var app = CreateApplication(host);
+        var window = app.CreateChild(UiScopeKind.Window);
+        var page = window.CreateChild(UiScopeKind.Page);
+        var sibling = window.CreateChild(UiScopeKind.Page);
+        var siblingService = Service(sibling);
+        var windowService = Service(window);
+        Service(page).OnDispose = async () =>
+        {
+            await Task.Yield();
+            Assert.Throws<InvalidOperationException>(() => page.DisposeAsync());
+            Assert.Throws<InvalidOperationException>(() => app.DisposeAsync());
+        };
+
+        await app.DisposeAsync().AsTask().WaitAsync(Timeout);
+        Assert.That(windowService.DisposeCount, Is.EqualTo(1));
+        Assert.That(siblingService.DisposeCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task InFlightFactoryCannotAwaitAnAncestorThatMustWaitForTheFactory()
+    {
+        await using var host = CreateHost();
+        var inner = host.GetRequiredService<IServiceScopeFactory>();
+        UiScope? parent = null;
+        var factory = new UiScopeFactory(new DelegateScopeFactory(() =>
+        {
+            if (parent is not null)
+            {
+                Assert.Throws<InvalidOperationException>(() => parent.DisposeAsync());
+                parent.RequestStop();
+            }
+            return inner.CreateScope();
+        }));
+        await using var app = factory.CreateApplication();
+        parent = app;
+        var child = app.CreateChild(UiScopeKind.Window);
+        await app.DisposeAsync().AsTask().WaitAsync(Timeout);
+        Assert.That(child.Stopping.IsCancellationRequested, Is.True);
+    }
+
+    [Test]
     public void RegistrationIsOptInAndIdempotent()
     {
         IServiceCollection services = new ServiceCollection();
