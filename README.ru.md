@@ -155,6 +155,21 @@ UiFrameScheduler.Subscribe -> source factory -> Tick
 
 ## Публичный API
 
+### Core
+
+`UiKey<T>` определяет ключ по типу значения и имени с учётом регистра. `UiLifetime` даёт токен отмены для работы одного компонента или сервиса. При закрытии отправляется сигнал отмены и завершаются зарегистрированные обработчики. Завершение самих асинхронных задач ожидает их владелец.
+
+```csharp
+using Laveyana.Maui.UI.Core;
+
+var trackCount = new UiKey<int>("track-count");
+var counts = new Dictionary<UiKey<int>, int> { [trackCount] = 12 };
+
+await using var lifetime = new UiLifetime();
+using var registration = lifetime.Stopping.Register(() => Console.WriteLine("Остановка"));
+await lifetime.DisposeAsync();
+```
+
 ### Оформление и настройки
 
 Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
@@ -342,6 +357,7 @@ src/
   Laveyana.Maui.UI.Android/
 examples/Laveyana.Maui.UI.Showcase/
 tests/
+  Laveyana.Maui.UI.Core.Tests/
   Laveyana.Maui.UI.Tests/
   Laveyana.Maui.UI.Smoke/
 docs/
@@ -364,11 +380,13 @@ tools/
 Репозиторий использует .NET SDK, указанный в [global.json](global.json). Запустите платформонезависимые тесты NUnit на Linux или Windows без установки платформенных workloads:
 
 ```bash
+dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release
 dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release
 ```
 
 | Проект | Назначение |
 | --- | --- |
+| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Типизированные ключи и завершение жизненного цикла. Компилирует исходники Core без зависимости от MAUI. |
 | [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Расчёт тем и контраста, диапазоны, геометрия, типографика, виртуализация и инварианты кадровых подписок. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | Компиляция потребителя MAUI с ядром и соответствующим платформенным адаптером; требует соответствующий workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Пример Android со 100–50 000 строками, уведомлениями, цветовым пикером и двумя независимо ограниченными кадровыми подписками. |
@@ -392,6 +410,7 @@ dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj
 
 ## Документация и лицензия
 
+- [Базовый срез V1](docs/v1-baseline.ru.md)
 - [Кадровый цикл и списки](docs/frame-scheduler-and-lists.md)
 - [Общие графические компоненты](docs/shared-display-controls.md)
 - [Платформенная поддержка](docs/platforms.ru.md)

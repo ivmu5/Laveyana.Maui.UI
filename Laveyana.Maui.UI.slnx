@@ -5,6 +5,7 @@
     <Project Path="src/Laveyana.Maui.UI.Android/Laveyana.Maui.UI.Android.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj" />
     <Project Path="tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj" />
   </Folder>
 </Solution>
