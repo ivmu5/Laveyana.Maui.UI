@@ -8,6 +8,7 @@ public sealed partial class UiNotificationHost
     private readonly Dictionary<(VisualElement View, string Name), Motion> _motions = new();
     private readonly List<Motion> _frameMotions = new();
     private bool _displayFramesPaused, _lastDemand;
+    private double? _lastProgressFrame;
     internal bool ReducesMotion { get; private set; }
 
     /// <summary>Attaches a notification host that uses the application's display clock.</summary>
@@ -58,8 +59,12 @@ public sealed partial class UiNotificationHost
             }
         }
         _frameMotions.Clear();
-        double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-        foreach (var item in _notifications) item.TickProgress(now);
+        if (!ReducesMotion && (_lastProgressFrame is not { } last || time < last ||
+            time - last >= 1d / Style.Policy.ProgressFramesPerSecond - 1e-9))
+        {
+            _lastProgressFrame = time;
+            DrawProgress();
+        }
         SyncFrameDemand();
     }
 
@@ -68,8 +73,7 @@ public sealed partial class UiNotificationHost
     {
         if (_onFrameDemandChanged is null || _displayFramesPaused == paused) return;
         _displayFramesPaused = paused;
-        if (paused) FinishDisplayMotion();
-        SyncFrameDemand();
+        RefreshPresentationAvailability();
     }
 
     internal void AnimateMotion(VisualElement owner, string name, uint duration, Easing easing,

@@ -33,6 +33,8 @@ public sealed class UiNotificationStyle
 {
     /// <summary>Uses a separate right-hand operation rail and leftward transient dismissal.</summary>
     public bool SplitNotificationFlow { get; init; }
+    /// <summary>Defines admission, terminal retention and progress drawing limits.</summary>
+    public UiNotificationPolicy Policy { get; init; } = new();
     /// <summary>Accessible label for removing completed operations from the compact rail.</summary>
     public string ClearCompleted { get; init; } = "Clear completed operations";
     /// <summary>Creates a new label for the requested role.</summary>
