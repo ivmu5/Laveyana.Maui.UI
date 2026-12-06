@@ -37,6 +37,15 @@ public sealed class UiAnimationCoordinator : IDisposable
     /// <summary>Whether decorative motion settles directly at its target.</summary>
     public bool ReducesMotion => _reducedMotion || !Settings.Enabled;
 
+    /// <summary>Gets the last isolated frame or frame-source error.</summary>
+    public UiError? LastFrameError => _frames.LastError;
+
+    /// <summary>Gets the number of failed frame callbacks.</summary>
+    public long FailedFrameCallbacks => _frames.FailedCallbacks;
+
+    /// <summary>Gets the number of frame-source failures.</summary>
+    public long FrameSourceFailures => _frames.SourceFailures;
+
     /// <summary>Occurs when finished state replaces motion or motion becomes available again.</summary>
     public event Action<bool>? MotionPreferenceChanged;
 
@@ -171,7 +180,9 @@ public sealed class UiAnimationCoordinator : IDisposable
     private void OnVisibility(bool visible)
     {
         if (!visible) Settle();
-        foreach (var activity in _activities.ToArray()) activity.Sync();
+        foreach (var activity in _activities.ToArray())
+            try { activity.Sync(); }
+            catch (Exception failure) { _frames.RecordError("render.activity", failure); }
     }
 
     private void Settle()
@@ -220,12 +231,14 @@ public sealed class UiAnimationCoordinator : IDisposable
 
         public void Resume()
         {
+            VerifyAccess();
             _visible = true;
             Sync();
         }
 
         public void Suspend()
         {
+            VerifyAccess();
             _visible = false;
             Sync();
         }
@@ -253,11 +266,27 @@ public sealed class UiAnimationCoordinator : IDisposable
         private bool CanRender => _owner is { _disposed: false } coordinator && _visible && coordinator.Visibility.CanRender;
         private void Deliver(UiRenderFrame frame)
         {
-            if (CanRender) _draw?.Invoke(frame);
+            if (!CanRender) return;
+            try { _draw?.Invoke(frame); }
+            catch
+            {
+                // Clear the activity's subscription as well as the scheduler entry.
+                // A later explicit Resume can retry after the application repairs the callback.
+                _visible = false;
+                Sync();
+                throw;
+            }
+        }
+
+        private void VerifyAccess()
+        {
+            if (_owner?._owner.IsDispatchRequired == true)
+                throw new InvalidOperationException("Update frame activities on their window dispatcher.");
         }
 
         public void Dispose()
         {
+            VerifyAccess();
             _owner?._activities.Remove(this);
             _owner = null;
             _draw = null;

@@ -349,6 +349,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Page-owned workspace sections and lifecycle (S06)](docs/v1-workspace-lifecycle.md) documents adaptive page sections, visibility-aware activities and retention dependencies.
 
+[Input and rendering reliability (S07)](docs/v1-input-rendering.md) describes Escape routing and isolated frame faults.
+
 ### RAM transactions and persistence
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.

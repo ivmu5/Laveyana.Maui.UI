@@ -150,6 +150,40 @@ public sealed class AnimationCoordinatorTests
         Assert.That(source.Active, Is.False);
     }
 
+    [Test]
+    public void FaultedActivityDoesNotInterruptHealthyFramesAndCanExplicitlyResume()
+    {
+        var source = new TestFrames();
+        using var animation = new UiAnimationCoordinator(new ImmediateDispatcher(), source.Start);
+        int failed = 0, healthy = 0;
+        bool fail = true;
+        using var bad = animation.TrackFrames(_ =>
+        {
+            failed++;
+            if (fail) throw new InvalidOperationException("spectrum failed");
+        });
+        using var good = animation.TrackFrames(_ => healthy++);
+        source.Tick(1);
+        source.Tick(2);
+        Assert.That(failed, Is.EqualTo(1));
+        Assert.That(healthy, Is.EqualTo(2));
+        Assert.That(animation.FailedFrameCallbacks, Is.EqualTo(1));
+        Assert.That(animation.LastFrameError?.Code, Is.EqualTo("render.callback"));
+        Assert.That(source.Active, Is.True);
+
+        fail = false;
+        bad.Resume();
+        source.Tick(3);
+        Assert.That(failed, Is.EqualTo(2));
+        Assert.That(healthy, Is.EqualTo(3));
+        animation.Visibility.Update(active: false);
+        Assert.That(source.Active, Is.False);
+        animation.Visibility.Update(active: true);
+        source.Tick(4);
+        Assert.That(failed, Is.EqualTo(3));
+        Assert.That(healthy, Is.EqualTo(4));
+    }
+
     private sealed class ImmediateDispatcher : IUiDispatcher
     {
         public bool IsDispatchRequired => false;

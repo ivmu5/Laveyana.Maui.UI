@@ -71,6 +71,102 @@ public sealed class FrameSchedulerTests
         Assert.Throws<ObjectDisposedException>(() => scheduler.Subscribe(_ => { }));
     }
 
+    [Test]
+    public void ThrowingSubscriberIsDisabledAndOtherSubscribersContinueOnTheSameSource()
+    {
+        var source = new Source();
+        using var scheduler = new UiFrameScheduler(source.Start);
+        int failed = 0, healthy = 0;
+        using var broken = scheduler.Subscribe(_ => { failed++; throw new InvalidOperationException("draw failed"); });
+        using var good = scheduler.Subscribe(_ => healthy++);
+        Assert.DoesNotThrow(() => source.Tick(1));
+        source.Tick(2);
+        Assert.That(failed, Is.EqualTo(1));
+        Assert.That(healthy, Is.EqualTo(2));
+        Assert.That(scheduler.FailedCallbacks, Is.EqualTo(1));
+        Assert.That(scheduler.GetUsage().SubscriberCallbacks, Is.EqualTo(3));
+        Assert.That(scheduler.LastError?.Code, Is.EqualTo("render.callback"));
+        Assert.That((source.Started, source.Stopped), Is.EqualTo((1, 0)));
+        good.Dispose();
+        Assert.That(source.Stopped, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void SynchronousFirstTickFailureStopsSourceAndInvalidatesStaleCallbacks()
+    {
+        Action<double>? stale = null;
+        int stops = 0, calls = 0;
+        using var scheduler = new UiFrameScheduler(tick =>
+        {
+            stale = tick;
+            tick(1);
+            return new Release(() => stops++);
+        });
+        using var broken = scheduler.Subscribe(_ => throw new InvalidOperationException("initial draw failed"));
+        Assert.That(stops, Is.EqualTo(1));
+        Assert.That(scheduler.FailedCallbacks, Is.EqualTo(1));
+        var old = stale;
+        using var next = scheduler.Subscribe(_ => calls++);
+        old!(2);
+        Assert.That(calls, Is.EqualTo(1));
+        stale!(2);
+        Assert.That(calls, Is.EqualTo(2));
+        next.Dispose();
+        Assert.That(stops, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void ThrowingSourceStopIsReportedAndOldGenerationCannotDeliverAfterRestart()
+    {
+        Action<double>? tick = null;
+        int calls = 0;
+        using var scheduler = new UiFrameScheduler(callback =>
+        {
+            tick = callback;
+            return new Release(() => throw new InvalidOperationException("stop failed"));
+        });
+        var first = scheduler.Subscribe(_ => calls++);
+        var stale = tick;
+        Assert.DoesNotThrow(first.Dispose);
+        Assert.That(scheduler.SourceFailures, Is.EqualTo(1));
+        Assert.That(scheduler.LastError?.Code, Is.EqualTo("render.source.stop"));
+        using var second = scheduler.Subscribe(_ => calls++);
+        stale!(1);
+        Assert.That(calls, Is.Zero);
+        tick!(1);
+        Assert.That(calls, Is.EqualTo(1));
+        Assert.DoesNotThrow(scheduler.Dispose);
+        Assert.That(scheduler.SourceFailures, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void SourceStartupFailureLeavesSchedulerAvailableAndInvalidatesItsOldCallback()
+    {
+        Action<double>? tick = null;
+        bool fail = true;
+        int calls = 0;
+        using var scheduler = new UiFrameScheduler(callback =>
+        {
+            tick = callback;
+            if (fail) throw new InvalidOperationException("start failed");
+            return new Release(() => { });
+        });
+        Assert.Throws<InvalidOperationException>(() => scheduler.Subscribe(_ => calls++));
+        Assert.That(scheduler.SourceFailures, Is.EqualTo(1));
+        Assert.That(scheduler.LastError?.Code, Is.EqualTo("render.source.start"));
+        var stale = tick;
+        fail = false;
+        using var renewed = scheduler.Subscribe(_ => calls++);
+        stale!(1);
+        tick!(1);
+        Assert.That(calls, Is.EqualTo(1));
+    }
+
+    private sealed class Release(Action stop) : IDisposable
+    {
+        public void Dispose() => stop();
+    }
+
     private sealed class Source : IDisposable
     {
         public int Started, Stopped;

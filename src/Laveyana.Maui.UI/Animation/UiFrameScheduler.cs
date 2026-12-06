@@ -1,3 +1,5 @@
+using Laveyana.Maui.UI.Core;
+
 namespace Laveyana.Maui.UI.Animation;
 
 /// <summary>Contains a display timestamp and the time since this subscriber last drew a frame.</summary>
@@ -23,6 +25,15 @@ public sealed class UiFrameScheduler : IDisposable
     private int _generation;
     private int _frameRateLimit;
     private long _sourceTicks, _windowFrames, _subscriberCallbacks;
+
+    /// <summary>Gets the number of frame callbacks disabled after throwing.</summary>
+    public long FailedCallbacks { get; private set; }
+
+    /// <summary>Gets the number of frame-source startup and shutdown failures.</summary>
+    public long SourceFailures { get; private set; }
+
+    /// <summary>Gets the most recent rendering or source failure without retaining the failing callback.</summary>
+    public UiError? LastError { get; private set; }
 
     /// <summary>Creates a scheduler with a source that starts on the first subscription.</summary>
     /// <param name="start">Starts delivery of monotonic seconds and returns the source lifetime.</param>
@@ -66,11 +77,18 @@ public sealed class UiFrameScheduler : IDisposable
                 int generation = ++_generation;
                 _windowClock = default;
                 var source = _start(stamp => Tick(generation, stamp));
-                if (_disposed || _subscriptions.Count == 0) source.Dispose();
+                if (_disposed || _subscriptions.Count == 0)
+                {
+                    _generation++;
+                    StopSource(source);
+                }
                 else _source = source;
             }
-            catch
+            catch (Exception failure)
             {
+                _generation++;
+                SourceFailures++;
+                RecordError("render.source.start", failure);
                 foreach (var entry in _subscriptions) entry.Detach();
                 Compact();
                 throw;
@@ -91,7 +109,22 @@ public sealed class UiFrameScheduler : IDisposable
         {
             int count = _subscriptions.Count;
             for (int i = 0; i < count; i++)
-                if (_subscriptions[i].Advance(stamp, _frameRateLimit)) _subscriberCallbacks++;
+            {
+                var subscription = _subscriptions[i];
+                try
+                {
+                    if (subscription.Advance(stamp, _frameRateLimit)) _subscriberCallbacks++;
+                }
+                catch (Exception failure)
+                {
+                    // Quarantine the failing callback, but deliver the frame to other live subscribers.
+                    _subscriberCallbacks++;
+                    FailedCallbacks++;
+                    subscription.Detach();
+                    _needsCompaction = true;
+                    RecordError("render.callback", failure);
+                }
+            }
         }
         finally
         {
@@ -107,8 +140,21 @@ public sealed class UiFrameScheduler : IDisposable
         if (_subscriptions.Count != 0 || _source is not { } source) return;
         _source = null;
         _generation++;
-        source.Dispose();
+        StopSource(source);
     }
+
+    private void StopSource(IDisposable source)
+    {
+        try { source.Dispose(); }
+        catch (Exception failure)
+        {
+            SourceFailures++;
+            RecordError("render.source.stop", failure);
+        }
+    }
+
+    internal void RecordError(string code, Exception failure) =>
+        LastError = new(code, string.IsNullOrWhiteSpace(failure.Message) ? "Rendering failed." : failure.Message);
 
     /// <summary>Removes listeners and stops delivery. May be called from a subscriber.</summary>
     public void Dispose()

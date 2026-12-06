@@ -66,6 +66,7 @@ public sealed class UiWindowsChrome : IDisposable
     private readonly NativeKeyboardAccelerator _f11;
     private readonly NativeKeyboardAccelerator? _escape;
     private readonly IDisposable? _escapeTarget;
+    private readonly IDisposable? _fullscreenEscapeTarget;
     private XamlRoot? _xamlRoot;
     private bool _captionVisible = true, _disposed, _updatingRegions;
     private long _started;
@@ -218,7 +219,10 @@ public sealed class UiWindowsChrome : IDisposable
         _root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
         _root.KeyboardAccelerators.Add(_f11);
         if (options.InputRouter is { } input)
+        {
             _escapeTarget = input.Register(UiInputLayer.Workspace, OnInput);
+            _fullscreenEscapeTarget = input.Register(UiInputLayer.Focus, OnFullscreenEscape);
+        }
         else
         {
             _escape = new NativeKeyboardAccelerator { Key = VirtualKey.Escape };
@@ -291,6 +295,14 @@ public sealed class UiWindowsChrome : IDisposable
         if (!IsFullscreen) return;
         ExitFullscreen();
         e.Handled = true;
+    }
+
+    private ValueTask<UiInputOutcome> OnFullscreenEscape(UiInputRequest input, CancellationToken cancellationToken)
+    {
+        if (input.Gesture != UiInputGesture.Escape || input.Action != UiInputAction.Back || !IsFullscreen)
+            return ValueTask.FromResult(default(UiInputOutcome));
+        ExitFullscreen();
+        return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Handled));
     }
 
     private ValueTask<UiInputOutcome> OnInput(UiInputRequest input, CancellationToken cancellationToken)
@@ -486,6 +498,7 @@ public sealed class UiWindowsChrome : IDisposable
         _root.KeyboardAccelerators.Remove(_f11);
         _f11.Invoked -= OnFullscreenHotkey;
         _escapeTarget?.Dispose();
+        _fullscreenEscapeTarget?.Dispose();
         if (_escape is not null)
         {
             _root.KeyboardAccelerators.Remove(_escape);
