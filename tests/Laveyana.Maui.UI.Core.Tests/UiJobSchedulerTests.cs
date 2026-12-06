@@ -1,0 +1,301 @@
+using Laveyana.Maui.UI.Resources;
+using Laveyana.Maui.UI.Scheduling;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+using NUnit.Framework;
+
+namespace Laveyana.Maui.UI.Core.Tests;
+
+[TestFixture]
+public sealed class UiJobSchedulerTests
+{
+    private static readonly UiKey<UiResourceGroup> Group = new("tests");
+    private static readonly UiJobOptions Cpu = new(new(Group, 1, 1, 1));
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    [Test]
+    public async Task DependenciesReleaseWorkWithoutHoldingAResourceAndFailureSkipsDependents()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var entered = Signal();
+        var release = Signal();
+        var first = group.Submit(Cpu, async context =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(context.Stopping);
+            return 3;
+        });
+        var second = group.Submit(Cpu, _ => ValueTask.FromResult(5), dependencies: [first]);
+        try
+        {
+            await entered.Task.WaitAsync(Timeout);
+            Assert.That(second.WaitAsync().IsCompleted, Is.False);
+            Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage(new(1, 0, 0), 0)));
+        }
+        finally { release.SetResult(); }
+
+        Assert.That((await Result(second)).Value, Is.EqualTo(5));
+        var failure = group.Submit<int>(Cpu, _ => throw new InvalidOperationException("failed"));
+        var skipped = group.Submit<int>(Cpu, _ => throw new AssertionException("Dependent callback ran."), dependencies: [failure]);
+        Assert.That((await Result(skipped)).Error?.Code, Is.EqualTo("job.dependency"));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
+    [Test]
+    public async Task SingleFlightSharesCompatibleWorkAndCallerCancellationLeavesItActive()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources, capacity: 1);
+        await using var group = scheduler.CreateGroup(Group);
+        var release = Signal();
+        UiKey<int> key = new("same-work");
+        var job = group.Submit(Cpu, async context =>
+        {
+            await release.Task.WaitAsync(context.Stopping);
+            return 7;
+        }, key);
+        try
+        {
+            var shared = group.Submit(Cpu, _ => ValueTask.FromResult(-1), key);
+            Assert.That(shared, Is.SameAs(job));
+            Assert.That(() => group.Submit(Cpu with { Execution = UiJobExecution.Serial }, _ => ValueTask.FromResult(0), key),
+                Throws.TypeOf<InvalidOperationException>());
+            Assert.That(() => group.Submit(Cpu, _ => ValueTask.FromResult(0)), Throws.TypeOf<InvalidOperationException>());
+            Assert.CatchAsync<OperationCanceledException>(async () => await shared.WaitAsync(new CancellationToken(canceled: true)));
+            Assert.That(job.WaitAsync().IsCompleted, Is.False);
+        }
+        finally { release.SetResult(); }
+
+        Assert.That((await Result(job)).Value, Is.EqualTo(7));
+        var fresh = group.Submit(Cpu, _ => ValueTask.FromResult(9), key);
+        Assert.That((await Result(fresh)).Value, Is.EqualTo(9));
+    }
+
+    [Test]
+    public async Task PausedJobReleasesPermitsAndResumesWithANewLease()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var entered = Signal();
+        var checkpoint = Signal();
+        var job = group.Submit(Cpu, async context =>
+        {
+            context.ReportProgress(.25);
+            entered.SetResult();
+            await checkpoint.Task.WaitAsync(context.Stopping);
+            await context.CheckpointAsync();
+            return context.Granted.Cpu;
+        });
+        await entered.Task.WaitAsync(Timeout);
+        Assert.That(job.Pause(), Is.True);
+        Assert.That(job.Pause(), Is.False);
+        checkpoint.SetResult();
+
+        try
+        {
+            var probe = group.Submit(Cpu, _ => ValueTask.FromResult(4));
+            Assert.That((await Result(probe)).Value, Is.EqualTo(4));
+            using var timeout = new CancellationTokenSource(Timeout);
+            while (job.Snapshot.Status != UiJobStatus.Paused) await Task.Delay(1, timeout.Token);
+            Assert.That(job.Snapshot, Is.EqualTo(new UiJobSnapshot(UiJobStatus.Paused, 1, .25)));
+            Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+        }
+        finally { job.Resume(); }
+
+        Assert.That((await Result(job)).Value, Is.EqualTo(1));
+        Assert.That(job.Resume(), Is.False);
+    }
+
+    [Test]
+    public async Task NestedSerialJobsCanRunAtFullCapacity()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var serial = Cpu with { Execution = UiJobExecution.Serial };
+        var job = group.Submit(serial, async context =>
+        {
+            var child = group.Submit(serial, _ => ValueTask.FromResult(8));
+            Assert.That(() => child.WaitAsync(), Throws.TypeOf<InvalidOperationException>());
+            var childResult = await context.WaitForJobAsync(child);
+            return childResult.Value + context.Granted.Cpu;
+        });
+
+        Assert.That((await Result(job)).Value, Is.EqualTo(9));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
+    [Test]
+    public async Task IdleIoWaitReturnsBothPermitsAndReacquiresThem()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var waiting = Signal();
+        var release = Signal();
+        var io = new UiJobOptions(new(Group, 1, 1, 1, Reads: 1), UiJobExecution.Io);
+        var job = group.Submit(io, async context =>
+        {
+            await context.AwaitWithoutResourcesAsync(async token =>
+            {
+                waiting.SetResult();
+                await release.Task.WaitAsync(token);
+                return 0;
+            });
+            return context.Granted;
+        });
+        await waiting.Task.WaitAsync(Timeout);
+
+        try
+        {
+            Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+            var other = group.Submit(io, context => ValueTask.FromResult(context.Granted));
+            Assert.That((await Result(other)).Value, Is.EqualTo(new UiResourceAmounts(1, 1, 0)));
+        }
+        finally { release.SetResult(); }
+
+        Assert.That((await Result(job)).Value, Is.EqualTo(new UiResourceAmounts(1, 1, 0)));
+    }
+
+    [Test]
+    public async Task NestedWaitRejectsAnIndirectCycle()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var release = new TaskCompletionSource<UiJobHandle<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = group.Submit(Cpu, async context =>
+        {
+            var child = await release.Task.WaitAsync(context.Stopping);
+            var result = await context.WaitForJobAsync(child);
+            return result.Value;
+        });
+        var dependent = group.Submit(Cpu, _ => ValueTask.FromResult(2), dependencies: [parent]);
+        release.SetResult(dependent);
+
+        Assert.That((await Result(parent)).Error?.Message, Does.Contain("cycle"));
+        Assert.That((await Result(dependent)).Error?.Code, Is.EqualTo("job.dependency"));
+    }
+
+    [Test]
+    public async Task RetriesUseTheClockAndReturnPermitsBetweenAttempts()
+    {
+        using var resources = CreateResources();
+        var clock = new ObservedClock();
+        await using var scheduler = new UiJobScheduler(resources, clock: clock);
+        await using var group = scheduler.CreateGroup(Group);
+        int attempts = 0;
+        var retry = new UiJobRetryPolicy(2, TimeSpan.FromSeconds(5), error => error is IOException);
+        var job = group.Submit(Cpu with { Retry = retry }, _ =>
+        {
+            if (++attempts == 1) throw new IOException("retryable");
+            return ValueTask.FromResult(11);
+        });
+        await clock.TimerCreated.WaitAsync(Timeout);
+
+        Assert.That(job.Snapshot.Status, Is.EqualTo(UiJobStatus.WaitingForRetry));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+        clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.That(job.WaitAsync().IsCompleted, Is.False);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.That((await Result(job)).Value, Is.EqualTo(11));
+        Assert.That(job.Snapshot.Attempt, Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task CancellingAResourceWaitProducesOneTerminalResult()
+    {
+        using var resources = CreateResources();
+        using var holder = await resources.AcquireAsync(Cpu.Request);
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        for (int attempt = 0; attempt < 20; attempt++)
+        {
+            var job = group.Submit<int>(Cpu, _ => throw new AssertionException("Cancelled callback ran."));
+            await Task.WhenAll(job.CancelAsync().AsTask(), job.CancelAsync().AsTask()).WaitAsync(Timeout);
+            var result = await Result(job);
+            Assert.That(result.Status, Is.EqualTo(UiResultStatus.Cancelled));
+            Assert.That(await Result(job), Is.SameAs(result));
+            Assert.That(job.Snapshot.Status, Is.EqualTo(UiJobStatus.Cancelled));
+            Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage(new(1, 0, 0), 0)));
+        }
+    }
+
+    [Test]
+    public async Task CompletionAndCancellationRacesPublishOneResultAndReleasePermits()
+    {
+        using var resources = CreateResources();
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        for (int attempt = 0; attempt < 20; attempt++)
+        {
+            var entered = Signal();
+            var finish = Signal();
+            var job = group.Submit(Cpu, async context =>
+            {
+                entered.SetResult();
+                await finish.Task.WaitAsync(context.Stopping);
+                return 9;
+            });
+            await entered.Task.WaitAsync(Timeout);
+            await Task.WhenAll(Task.Run(finish.SetResult), Task.Run(async () => await job.CancelAsync())).WaitAsync(Timeout);
+
+            var result = await Result(job);
+            Assert.That(result.Status, Is.AnyOf(UiResultStatus.Succeeded, UiResultStatus.Cancelled));
+            Assert.That(await Result(job), Is.SameAs(result));
+            Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+        }
+    }
+
+    [Test]
+    public async Task ApplicationDisposalCancelsGroupsAndWaitsForTheirWork()
+    {
+        await using var host = new ServiceCollection()
+            .AddLaveyanaUiCore()
+            .AddLaveyanaResources(new(new(1, 1, 1)))
+            .AddLaveyanaJobs()
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+        await using var application = host.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var scheduler = application.Services.GetRequiredService<UiJobScheduler>();
+        var resources = application.Services.GetRequiredService<UiResourceCoordinator>();
+        var group = scheduler.CreateGroup(Group);
+        var entered = Signal();
+        var job = group.Submit(Cpu, async context =>
+        {
+            entered.SetResult();
+            await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, context.Stopping);
+            return 3;
+        });
+        await entered.Task.WaitAsync(Timeout);
+
+        await application.DisposeAsync().AsTask().WaitAsync(Timeout);
+        Assert.That((await Result(job)).Status, Is.EqualTo(UiResultStatus.Cancelled));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+        Assert.That(() => group.Submit(Cpu, _ => ValueTask.FromResult(1)), Throws.TypeOf<ObjectDisposedException>());
+    }
+
+    private static UiResourceCoordinator CreateResources() => new(new(new(1, 1, 1)));
+    private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static Task<UiResult<T>> Result<T>(UiJobHandle<T> job) => job.WaitAsync().AsTask().WaitAsync(Timeout);
+
+    private sealed class ObservedClock : TimeProvider
+    {
+        private readonly FakeTimeProvider _clock = new();
+        private readonly TaskCompletionSource _created = Signal();
+
+        public Task TimerCreated => _created.Task;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ITimer timer = _clock.CreateTimer(callback, state, dueTime, period);
+            _created.TrySetResult();
+            return timer;
+        }
+
+        public void Advance(TimeSpan by) => _clock.Advance(by);
+    }
+}
