@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.State.Generated;
+using Laveyana.Maui.UI.State.Persistence;
 
 namespace Laveyana.Maui.UI.State.Entities;
 
@@ -25,7 +26,10 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     private readonly Func<TKey, CancellationToken, ValueTask<TEntity?>>? _loader;
     private readonly TimeProvider _clock;
     private readonly UiLifetime _lifetime;
-    private readonly Lazy<Task> _shutdown;
+    private Task? _shutdown;
+    private readonly UiEntityClosePolicy _closePolicy;
+    private int _dirtyCount;
+    private int _activeSaves;
     private readonly int _capacity;
     private readonly bool _trackObservable;
     private readonly HashSet<Entry> _trackedDirty = [];
@@ -73,6 +77,8 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             ArgumentOutOfRangeException.ThrowIfLessThan(options.IdleTimeToLive, TimeSpan.Zero);
         _capacity = options.StrongCapacity;
         _trackObservable = options.TrackObservableChanges;
+        if (!Enum.IsDefined(options.ClosePolicy)) throw new ArgumentOutOfRangeException(nameof(options));
+        _closePolicy = options.ClosePolicy;
         long frequency = _clock.TimestampFrequency;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frequency);
         _keepAlive = options.KeepAlive.TotalSeconds * frequency;
@@ -80,7 +86,6 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         _comparer = comparer ?? EqualityComparer<TKey>.Default;
         _registry = new(_comparer);
         _lifetime = new();
-        _shutdown = new(StopAsync);
     }
 
     /// <summary>Gets the number of entries, including weak identities awaiting cleanup and pending loads.</summary>
@@ -88,6 +93,37 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
 
     /// <summary>Gets the number of strongly retained entities.</summary>
     public int StrongCount { get { lock (_gate) return _strongCount; } }
+
+    /// <summary>Gets the total number of dirty canonical entities, including manual tickets.</summary>
+    public int DirtyCount { get { lock (_gate) return _dirtyCount; } }
+
+    /// <summary>Gets the number of admitted save operations, including waiting flushes.</summary>
+    public int ActiveSaveCount { get { lock (_gate) return _activeSaves; } }
+
+    /// <summary>Gets whether shutdown has been accepted.</summary>
+    public bool IsClosed { get { lock (_gate) return _disposed; } }
+
+    internal bool TryBeginSave()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            _activeSaves++;
+            return true;
+        }
+    }
+
+    internal void EndSave()
+    {
+        lock (_gate) _activeSaves--;
+    }
+
+    private void SetDirtyTicket(Entry entry, long ticket)
+    {
+        if (entry.DirtyTicket == 0 && ticket != 0) _dirtyCount++;
+        else if (entry.DirtyTicket != 0 && ticket == 0) _dirtyCount--;
+        entry.DirtyTicket = ticket;
+    }
 
     internal IEqualityComparer<TKey> KeyComparer => _comparer;
     internal bool TracksObservableChanges => _trackObservable;
@@ -235,7 +271,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         {
             EnsureActive();
             if (!TryFind(key, out var entry, out var entity)) throw new KeyNotFoundException();
-            entry.DirtyTicket = checked(++_dirtyTicket);
+            SetDirtyTicket(entry, checked(++_dirtyTicket));
             if (entry.TrackedCore is { } tracked && tracked.TryGetTarget(out var core))
             {
                 entry.TrackedSnapshot = core.CaptureSnapshot();
@@ -271,7 +307,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         {
             EnsureActive();
             if (!_registry.TryGetValue(key, out var entry) || entry.DirtyTicket != ticket) return false;
-            entry.DirtyTicket = 0;
+            SetDirtyTicket(entry, 0);
             _trackedDirty.Remove(entry);
             entry.TrackedSnapshot = null;
             long now = ObserveTime(sample);
@@ -310,11 +346,50 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         }
     }
 
-    /// <summary>Ends the scope, cancels shared loads and waits for their loaders to exit.</summary>
-    public ValueTask DisposeAsync()
+    /// <summary>Closes using the configured policy. By default unsaved data prevents shutdown.</summary>
+    /// <remarks>Stop model producers and join save loops before closing. A rejected close does not
+    /// start cancellation or clear the registry, and may be retried. Close before disposing the containing DI scope.</remarks>
+    public ValueTask DisposeAsync() => CloseAsync(_closePolicy);
+
+    /// <summary>Closes with an explicit data retention decision and joins shared loaders.</summary>
+    /// <exception cref="InvalidOperationException">A save is active, dirty entities remain under RequireClean,
+    /// or the caller is inside a persistence or owning loader callback.</exception>
+    public ValueTask CloseAsync(UiEntityClosePolicy policy = UiEntityClosePolicy.RequireClean)
     {
-        if (_loading.Value is not null) throw new InvalidOperationException("An entity loader cannot dispose its owning store.");
-        return new(_shutdown.Value);
+        if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
+        if (UiPersistenceCallbackScope.IsActive || _loading.Value is { } flight && !flight.Finished.Task.IsCompleted)
+            throw new InvalidOperationException("A persistence or entity loader callback cannot join store shutdown.");
+
+        TaskCompletionSource completion;
+        lock (_gate)
+        {
+            if (_shutdown is not null) return new(_shutdown);
+            if (_activeSaves != 0)
+                throw new InvalidOperationException("Join active save operations before closing the entity store.");
+            if (policy == UiEntityClosePolicy.RequireClean && _dirtyCount != 0)
+                throw new InvalidOperationException($"The entity store still has {_dirtyCount} unsaved entities.");
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _shutdown = completion.Task;
+            _disposed = true;
+        }
+
+        _ = CompleteShutdownAsync(completion);
+        return new(completion.Task);
+    }
+
+    private async Task CompleteShutdownAsync(TaskCompletionSource completion)
+    {
+        using var callback = UiPersistenceCallbackScope.Enter();
+        try
+        {
+            await StopAsync().ConfigureAwait(false);
+            completion.TrySetResult();
+        }
+        catch (Exception failure)
+        {
+            completion.TrySetException(failure);
+            _ = completion.Task.Exception;
+        }
     }
 
     private static TKey KeyFromEntityContract(TEntity entity) => entity is IUiEntity<TKey> keyed
@@ -356,7 +431,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     private void SetInstance(Entry entry, TEntity entity, long dirtyTicket, long now, ObservableStateCore? core)
     {
         entry.Weak = new(entity);
-        entry.DirtyTicket = dirtyTicket;
+        SetDirtyTicket(entry, dirtyTicket);
         if (core is not null)
         {
             var initial = core.CaptureSnapshot();
@@ -374,7 +449,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             if (latest.Revision != initial.Revision)
             {
                 entry.TrackedRevision = latest.Revision;
-                entry.DirtyTicket = checked(++_dirtyTicket);
+                SetDirtyTicket(entry, checked(++_dirtyTicket));
             }
             if (entry.DirtyTicket != 0)
             {
@@ -393,7 +468,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
                 snapshot.Revision <= entry.TrackedRevision) return;
             entry.TrackedRevision = snapshot.Revision;
             entry.TrackedSnapshot = snapshot;
-            entry.DirtyTicket = checked(++_dirtyTicket);
+            SetDirtyTicket(entry, checked(++_dirtyTicket));
             // No clock, user callbacks or queue locks on the model's commit path.
             Retain(entry, entity, _lastObservedTime);
             SignalDirty(entry);
@@ -618,7 +693,6 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         Flight[] active;
         lock (_gate)
         {
-            _disposed = true;
             active = _activeLoads.ToArray();
             foreach (var entry in _registry.Values)
                 if (entry.TrackedCore is { } weak && weak.TryGetTarget(out var core))
@@ -630,6 +704,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             _evictable.Clear();
             _weak.Clear();
             _strongCount = 0;
+            _dirtyCount = 0;
         }
 
         var cancellation = _lifetime.DisposeAsync();

@@ -224,6 +224,36 @@ public sealed class AutomaticPersistenceTests
         }
     }
 
+    [Test]
+    public void AutomaticDrainRespectsBatchLimitAndProviderFailureWithoutLosingTrackedOverflow()
+    {
+        var store = CreateStore();
+        try
+        {
+            var provider = new Provider { Fail = true };
+            var saver = CreateSaver(store, provider);
+            var models = Enumerable.Range(1, 3).Select(id => store.Register(new PersistedTrack { Id = id })).ToArray();
+            Assert.That(store.DirtyCount, Is.EqualTo(3));
+            Assert.Throws<InvalidOperationException>(() => store.DisposeAsync());
+            Assert.That(saver.FlushAndCloseAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Error?.Code, Is.EqualTo("test.fail"));
+            Assert.That(store.IsClosed, Is.False);
+            Assert.That(store.TrackedDirtyCount, Is.EqualTo(3));
+            provider.Fail = false;
+            Assert.That(saver.FlushAndCloseAsync(1).WaitAsync(Deadline).GetAwaiter().GetResult().Error?.Code, Is.EqualTo("persistence.drain-limit"));
+            Assert.That(store.DirtyCount, Is.EqualTo(2));
+            Assert.That(store.IsClosed, Is.False);
+            models[0].Title = "latest";
+            var closed = saver.FlushAndCloseAsync().WaitAsync(Deadline).GetAwaiter().GetResult();
+            Assert.That(closed.Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(store.DirtyCount, Is.Zero);
+            Assert.That(store.TrackedDirtyCount, Is.Zero);
+            Assert.That(store.IsClosed, Is.True);
+            Assert.That(provider.Writes[1].Snapshot, Is.EqualTo("latest"));
+            Assert.That(provider.Writes.Count, Is.EqualTo(3));
+        }
+        finally { store.CloseAsync(UiEntityClosePolicy.Discard).AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
+    }
+
     private static EntityStore<int, PersistedTrack> CreateStore() =>
         new(new() { TrackObservableChanges = true, StrongCapacity = 0 },
             static (id, _) => ValueTask.FromResult<PersistedTrack?>(new PersistedTrack { Id = id }));

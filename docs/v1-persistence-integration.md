@@ -40,8 +40,11 @@ flush API when the application needs per-batch resource admission.
 
 Use a single persistence saver per tracked store; do not mix automatic and manual
 snapshot producers for the same key. Stop and join the loop, quiesce producers, then
-drain and verify HasPendingChanges before disposing the store. Disposing a store
-itself does not save data. RAM-first edits are not crash-durable until acknowledged.
+use FlushAndCloseAsync and inspect its result before disposing the enclosing DI scope.
+The default RequireClean policy refuses shutdown with any dirty ticket, including manual
+ones. Disposing a store itself does not save data; Discard must be explicitly selected
+for ephemeral state. See [shutdown safety (R02)](v1-persistence-shutdown.md).
+RAM-first edits are not crash-durable until acknowledged.
 
 This stage tracks generated scalar/source properties. Collection membership has its own
 revision stream and still requires explicit persistence. Multiple RAM transaction

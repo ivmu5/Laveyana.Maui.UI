@@ -1,8 +1,20 @@
 namespace Laveyana.Maui.UI.State.Entities;
 
-/// <summary>Controls strong retention of clean, unleased entities that can be loaded again.</summary>
+/// <summary>Controls whether closing a store may discard unconfirmed entity tickets.</summary>
+public enum UiEntityClosePolicy
+{
+    /// <summary>Refuses to close until every dirty ticket has been acknowledged.</summary>
+    RequireClean,
+    /// <summary>Explicitly discards remaining in-memory state, for example for an ephemeral store.</summary>
+    Discard,
+}
+
+/// <summary>Controls entity retention, tracking and shutdown.</summary>
 public sealed class UiEntityStoreOptions
 {
+    /// <summary>Gets the default policy for DisposeAsync. Explicit CloseAsync can override it.</summary>
+    public UiEntityClosePolicy ClosePolicy { get; init; } = UiEntityClosePolicy.RequireClean;
+
     /// <summary>Automatically retains committed changes to generated persistent source properties.</summary>
     /// <remarks>Opt in for stores whose loader returns initialized generated models. Collections have separate revisions.</remarks>
     public bool TrackObservableChanges { get; init; }
