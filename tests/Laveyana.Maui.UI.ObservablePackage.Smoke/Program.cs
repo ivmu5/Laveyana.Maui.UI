@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI.State;
+using Laveyana.Maui.UI.Navigation;
 using Laveyana.Maui.UI.State.Collections;
 using Laveyana.Maui.UI.State.Entities;
 using Laveyana.Maui.UI.State.Transactions;
@@ -49,7 +50,14 @@ var receipt = transaction.Set(member, MixerBase.ObservableKeys.Level, 8)
     .Commit();
 Require(receipt.TryGetValue(out var commit) && commit.Revision == 1 && member.Queue[0] == 3,
     "The generated writable key did not participate in an atomic transaction.");
-Console.WriteLine("The packaged generator produced a working observable hierarchy, collection, entity, and transaction.");
+await using var navigation = new UiNavigationScope(new PackagePresenter());
+var track = new UiPageKey<int>("track");
+await navigation.NavigateAsync(track.At(1));
+await navigation.NavigateAsync(track.At(2));
+await navigation.BackAsync();
+Require(navigation.Snapshot.Current?.Page.Get(track) == 1 && navigation.CanGoForward,
+    "The packaged navigation scope did not retain the forward entry.");
+Console.WriteLine("The packaged observable and navigation APIs passed their behavioral checks.");
 
 static void Require(bool condition, string message)
 {
@@ -84,4 +92,16 @@ internal sealed partial class Mixer : MixerBase
 internal sealed partial class PlaybackTrack
 {
     [EntityKey] public int TrackId { get; init; }
+}
+
+internal sealed class PackagePresenter : IUiNavigationPresenter, IUiNavigationActivation
+{
+    public ValueTask<IUiNavigationActivation> PrepareAsync(UiNavigationPresentation transition, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<IUiNavigationActivation>(this);
+
+    public ValueTask ApplyAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+    public ValueTask RollbackAsync() => ValueTask.CompletedTask;
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

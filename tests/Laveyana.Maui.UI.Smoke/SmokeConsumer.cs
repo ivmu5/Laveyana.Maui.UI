@@ -2,6 +2,7 @@ using Laveyana.Maui.UI.Controls;
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Fluent;
 using Laveyana.Maui.UI.Layout;
+using Laveyana.Maui.UI.Navigation;
 using Laveyana.Maui.UI.Themes;
 using Laveyana.Maui.UI.Windowing;
 using Microsoft.Maui.Controls;
@@ -48,4 +49,8 @@ internal static class WorkspaceExample
 
     public static UiWorkspaceWindow Attach(UiWorkspaceFactory factory, Window window, UiScope session) =>
         factory.Attach(window, session);
+
+    public static UiNavigationScope Navigate(UiWorkspaceWindow workspace, ContentView outlet, IUiDispatcher owner) =>
+        new(new UiWorkspaceNavigationPresenter(workspace, outlet, owner, static entry =>
+            new(new Label { Text = entry.Page.Key.Name }, new UiWorkspacePageOptions { Title = entry.Page.Key.Name })));
 }

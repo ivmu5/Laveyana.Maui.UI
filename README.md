@@ -373,6 +373,28 @@ Attach the registered `UiWorkspaceFactory` to a window with an empty `ContentPag
 
 Use `SetPage` for a profile override, title, or permanent slot visibility. `Reserve` hides the slot while keeping its space. `Collapse` detaches its frame. Existing view instances survive layout changes. Modal placements block pointer input to lower layers. The standard five-zone fallback positions regular notification exits on the left and compact operations on the right, with edge-aligned overlays when the outer rails cannot fit. Native window chrome continues to use its platform adapter.
 
+### Navigation scopes
+
+Give each route a `UiPageKey<TParameters>` and create addresses with `key.At(parameters)`. Use immutable parameters for identity. A window, pane, or tab can own its own `UiNavigationScope`. `UiNavigationTabs` combines selection with independent child histories.
+
+```csharp
+using Laveyana.Maui.UI.Navigation;
+
+var track = new UiPageKey<Guid>("track");
+await using var navigation = new UiNavigationScope(presenter, new()
+{
+    HomePage = library.At(libraryId),
+    HistoryLimit = 50,
+});
+await navigation.NavigateAsync(track.At(trackId));
+```
+
+`History` keeps a forward branch, `Stack` pops on Back, and `Selection` holds one entry. Use `AlwaysNew`, `SingleTop`, or `SingleInScope` to control duplicates. Home preserves history by default. When its address is absent, Home inserts a root entry. New navigation after Back or Home clears the forward branch.
+
+Connect a workspace content outlet with `UiWorkspaceNavigationPresenter`. Its factory returns the view and any page-specific workspace options. Confirmation and preparation run outside the commit gate. A request that loses its original revision returns `Superseded`. Failed activation restores the prior display and history. History entries retain addresses and IDs, leaving view ownership to the presenter.
+
+`OpenForResultAsync` returns a result session with a `Completion` task. Temporary sessions leave the history cursor in place and close to the prior entry. Read the typed session from `UiNavigationEntry.GetResult<TResult>()` and complete it after the selection. Dismissing or closing the scope cancels outstanding results.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.

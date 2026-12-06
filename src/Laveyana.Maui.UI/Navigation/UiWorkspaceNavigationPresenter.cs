@@ -1,0 +1,155 @@
+using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.Windowing;
+
+namespace Laveyana.Maui.UI.Navigation;
+
+/// <summary>Contains the view and workspace overrides for a prepared page.</summary>
+/// <param name="View">The page view owned by its presentation.</param>
+/// <param name="Options">The overrides applied while this view is active.</param>
+public sealed record UiNavigationView(View View, UiWorkspacePageOptions? Options = null);
+
+/// <summary>Displays the active navigation entry in a workspace's content slot.</summary>
+public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
+{
+    private readonly UiWorkspaceWindow _workspace;
+    private readonly ContentView _outlet;
+    private readonly IUiDispatcher _owner;
+    private readonly Func<UiNavigationEntry, UiNavigationView> _create;
+    private readonly Func<UiNavigationPresentation, CancellationToken, ValueTask<bool>>? _confirm;
+    private readonly Grid _stack = new();
+    private UiNavigationView? _active;
+
+    /// <summary>Creates a presenter on the owning context with an empty content outlet.</summary>
+    public UiWorkspaceNavigationPresenter(UiWorkspaceWindow workspace, ContentView outlet, IUiDispatcher owner,
+        Func<UiNavigationEntry, UiNavigationView> create,
+        Func<UiNavigationPresentation, CancellationToken, ValueTask<bool>>? confirm = null)
+    {
+        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
+        _outlet = outlet ?? throw new ArgumentNullException(nameof(outlet));
+        _owner = owner ?? throw new ArgumentNullException(nameof(owner));
+        _create = create ?? throw new ArgumentNullException(nameof(create));
+        _confirm = confirm;
+        if (_owner.IsDispatchRequired) throw new InvalidOperationException("Create the presenter on its window dispatcher.");
+        if (_outlet.Content is not null) throw new ArgumentException("The navigation outlet must be empty.", nameof(outlet));
+        _outlet.Content = _stack;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<bool> CanLeaveAsync(UiNavigationPresentation transition, CancellationToken cancellationToken)
+    {
+        if (_confirm is null) return true;
+        ValueTask<bool> decision = default;
+        await _owner.InvokeAsync(() => decision = _confirm(transition, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await decision.ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IUiNavigationActivation> PrepareAsync(UiNavigationPresentation transition, CancellationToken cancellationToken)
+    {
+        UiNavigationView? candidate = null;
+        bool owned = false;
+        if (transition.Next is { } next)
+        {
+            await _owner.InvokeAsync(() =>
+            {
+                var created = _create(next);
+                if (created?.View is not { } view) throw new InvalidOperationException("The page factory returned no view.");
+                if (view.Parent is { } parent &&
+                    (!ReferenceEquals(parent, _stack) || !ReferenceEquals(_active?.View, view)))
+                    throw new InvalidOperationException("The page factory returned a view owned by another layout.");
+                candidate = created;
+                owned = view.Parent is null;
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        return new Activation(this, candidate, owned);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        View? previous = null;
+        try
+        {
+            await _owner.InvokeAsync(() =>
+            {
+                previous = _active?.View;
+                _active = null;
+                if (previous is not null) _stack.Children.Remove(previous);
+                if (ReferenceEquals(_outlet.Content, _stack)) _outlet.Content = null;
+                try { SetWorkspacePage(null); }
+                catch (ObjectDisposedException) { }
+            }).ConfigureAwait(false);
+        }
+        finally { await DisposeViewAsync(previous).ConfigureAwait(false); }
+    }
+
+    private void SetWorkspacePage(UiWorkspacePageOptions? options)
+    {
+        var result = _workspace.SetPage(options);
+        if (!result.TryGetValue(out _)) throw new InvalidOperationException(result.Error?.Message ?? "The workspace declined this page.");
+    }
+
+    private async ValueTask DisposeViewAsync(View? view)
+    {
+        if (view is not IDisposable && view is not IAsyncDisposable) return;
+        ValueTask pending = default;
+        await _owner.InvokeAsync(() =>
+        {
+            if (view.Parent is not null) return;
+            if (view is IAsyncDisposable asynchronous) pending = asynchronous.DisposeAsync();
+            else ((IDisposable)view).Dispose();
+        }).ConfigureAwait(false);
+        await pending.ConfigureAwait(false);
+    }
+
+    private sealed class Activation(UiWorkspaceNavigationPresenter host, UiNavigationView? candidate, bool ownsCandidate) : IUiNavigationActivation
+    {
+        private UiNavigationView? _previous;
+        private bool _beganApply;
+        private bool _applied;
+
+        public async ValueTask ApplyAsync(CancellationToken cancellationToken)
+        {
+            await host._owner.InvokeAsync(() =>
+            {
+                _previous = host._active;
+                _beganApply = true;
+                host.SetWorkspacePage(candidate?.Options);
+                if (!ReferenceEquals(_previous?.View, candidate?.View))
+                {
+                    if (candidate is { } next)
+                    {
+                        if (next.View.Parent is not null) throw new InvalidOperationException("The prepared view acquired another parent.");
+                        host._stack.Children.Add(next.View);
+                    }
+                    if (_previous is { } replaced) host._stack.Children.Remove(replaced.View);
+                }
+
+                host._active = candidate;
+                _applied = true;
+            }, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async ValueTask RollbackAsync()
+        {
+            if (!_beganApply) return;
+            await host._owner.InvokeAsync(() =>
+            {
+                if (candidate is { } attempted && !ReferenceEquals(attempted.View, _previous?.View))
+                    host._stack.Children.Remove(attempted.View);
+                if (_previous is { } original && !host._stack.Children.Contains(original.View))
+                    host._stack.Children.Add(original.View);
+                host._active = _previous;
+                _applied = false;
+                host.SetWorkspacePage(_previous?.Options);
+            }).ConfigureAwait(false);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            if (_applied)
+                return ReferenceEquals(_previous?.View, candidate?.View) ? ValueTask.CompletedTask : host.DisposeViewAsync(_previous?.View);
+            return ownsCandidate ? host.DisposeViewAsync(candidate?.View) : ValueTask.CompletedTask;
+        }
+    }
+}
