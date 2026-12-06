@@ -7,11 +7,20 @@ projection (source order breaks equal comparer keys). A single Add, Remove or
 Move notification is emitted, even for long moves. If inclusion and location
 are unchanged, the existing projection array and revision are retained.
 
-The view maintains source entry positions and each observed item's source index.
-Finding the old visible index remains O(n), as does copying/shifting the immutable
-projection array on a real move. The number of sort comparisons is O(log n);
-this is not an O(log n) total-update guarantee. The index adds O(n) memory.
-Captured entry arrays preserve membership/order, not immutable item values.
+R06 replaces the flat committed projection with private immutable 256-entry
+pages and a shallow directory. Indexed reads stay O(1). A local move copies
+only affected pages plus the directory, while snapshots and existing enumerators
+keep their previous page references. The incremental path also maintains an
+integer visible-position table indexed by the existing source positions:
+old-position lookup (including filtered-out entries) is O(1). Public arbitrary
+IndexOfEntry remains a linear scan; it does not depend on the mutable owner-only
+index. Updating the table touches the affected interval, not the whole source.
+The directory copy is O(n/256); long moves and head insert/remove still require
+O(n) work and can allocate nearly a full projection. The new table costs four
+bytes per source occurrence when incremental projection is eligible. Full
+rebuilds may temporarily hold both a flat array and its pages. This is not a
+general logarithmic-update tree or a universal speedup. Captured entry snapshots
+preserve membership/order, not immutable item values.
 Source structural edits, multiple changed items, repeated occurrences, custom
 observable implementations, reentrant notifications and RAM transactions use
 the existing full refresh path. Explicit Refresh always re-evaluates the whole

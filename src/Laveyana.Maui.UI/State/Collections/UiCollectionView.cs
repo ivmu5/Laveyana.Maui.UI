@@ -13,12 +13,13 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     private readonly CollectionNotifications<T> _notifications;
     private readonly HashSet<object> _dependencies;
     private readonly Dictionary<UiCollectionEntryId, int> _sourcePositions = new();
+    private int[] _visiblePositions = [];
     private long _projectedSourceRevision;
     private IObservableState? _singleDirty;
     private bool _fullRefresh;
     private bool _incrementalEligible;
     private readonly Dictionary<IObservableState, ItemSubscription> _items = new(ReferenceEqualityComparer.Instance);
-    private UiCollectionEntry<T>[] _entries = [];
+    private ProjectionEntries<T> _entries = ProjectionEntries<T>.Empty;
     private bool _refreshing;
     private bool _refreshPending;
     private bool _scheduled;
@@ -39,11 +40,11 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
             throw new ArgumentException("A deferred view requires an owning dispatcher.", nameof(options));
         _notifications = new(this, _options.Notifications);
         var sourceEntries = _source.CopyEntries();
-        _entries = Project(sourceEntries);
+        _entries = ProjectionEntries<T>.FromArray(Project(sourceEntries));
         try
         {
             ResetSubscriptions(sourceEntries);
-            Reindex(sourceEntries, _source.Revision);
+            Reindex(sourceEntries, _source.Revision, _entries);
         }
         catch
         {
@@ -82,7 +83,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     public bool IsRefreshPending => _refreshPending;
 
     /// <inheritdoc />
-    public int Count => _entries.Length;
+    public int Count => _entries.Count;
 
     /// <inheritdoc />
     public T this[int index] => _entries[index].Item;
@@ -94,13 +95,13 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     public int IndexOfEntry(UiCollectionEntryId id)
     {
         var entries = _entries;
-        for (int i = 0; i < entries.Length; i++)
+        for (int i = 0; i < entries.Count; i++)
             if (entries[i].Id == id) return i;
         return -1;
     }
 
     /// <summary>Captures the current entry order and item references of the view.</summary>
-    public IReadOnlyList<UiCollectionEntry<T>> CaptureEntries() => Array.AsReadOnly(_entries);
+    public IReadOnlyList<UiCollectionEntry<T>> CaptureEntries() => _entries;
 
     /// <summary>Indexes visible entry identities by key, retaining all occurrences in view order.</summary>
     public ILookup<TKey, UiCollectionEntryId> KeyBy<TKey>(Func<T, TKey> keySelector, IEqualityComparer<TKey>? comparer = null)
@@ -149,6 +150,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         _refreshPending = false;
         _singleDirty = null;
         _sourcePositions.Clear();
+        _visiblePositions = [];
         _source.BatchChanged -= OnSourceChanged;
         _source.EmptyBatchEnded -= OnEmptyBatchEnded;
         DisposeSubscriptions();
@@ -172,13 +174,30 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     int IList.Add(object? value) => throw ReadOnly();
     void IList.Clear() => throw ReadOnly();
     bool IList.Contains(object? value) => ((IList)this).IndexOf(value) >= 0;
-    int IList.IndexOf(object? value) => value is T || (value is null && default(T) is null)
-        ? Array.FindIndex(_entries, entry => EqualityComparer<T>.Default.Equals(entry.Item, (T)value!))
-        : -1;
+    int IList.IndexOf(object? value)
+    {
+        if (value is not T && !(value is null && default(T) is null)) return -1;
+        var entries = _entries;
+        for (int i = 0; i < entries.Count; i++)
+            if (EqualityComparer<T>.Default.Equals(entries[i].Item, (T)value!)) return i;
+        return -1;
+    }
     void IList.Insert(int index, object? value) => throw ReadOnly();
     void IList.Remove(object? value) => throw ReadOnly();
     void IList.RemoveAt(int index) => throw ReadOnly();
-    void ICollection.CopyTo(Array array, int index) => _entries.Select(static entry => entry.Item).ToArray().CopyTo(array, index);
+    void ICollection.CopyTo(Array array, int index)
+    {
+        ArgumentNullException.ThrowIfNull(array);
+        var entries = _entries;
+        if (array is T[] typed && array.GetType() == typeof(T[]))
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(index);
+            if (index > typed.Length || entries.Count > typed.Length - index)
+                throw new ArgumentException("The destination does not have enough room.", nameof(array));
+            for (int i = 0; i < entries.Count; i++) typed[index + i] = entries[i].Item;
+        }
+        else entries.Select(static entry => entry.Item).ToArray().CopyTo(array, index);
+    }
 
     private static NotSupportedException ReadOnly() => new("Collection views are read-only.");
 
@@ -190,7 +209,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
 
     private void RefreshOnce(bool full, IObservableState? dirty)
     {
-        UiCollectionEntry<T>[] next;
+        ProjectionEntries<T> next;
         IReadOnlyList<UiCollectionChange<T>>? changes;
         try
         {
@@ -198,9 +217,10 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
             {
                 long revision = _source.Revision;
                 var sourceEntries = _source.CopyEntries();
-                next = Project(sourceEntries);
-                changes = CollectionDiff<T>.Create(_entries, next, _options.DetailLimit);
-                Reindex(sourceEntries, revision);
+                var projected = Project(sourceEntries);
+                changes = CollectionDiff<T>.Create(_entries, projected, _options.DetailLimit);
+                next = changes is { Count: 0 } ? _entries : ProjectionEntries<T>.FromArray(projected);
+                Reindex(sourceEntries, revision, next);
             }
         }
         catch
@@ -216,13 +236,13 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         _notifications.Publish(new(checked(++Revision), previousCount, Count, changes));
     }
 
-    private void Reindex(UiCollectionEntry<T>[] entries, long revision)
+    private void Reindex(UiCollectionEntry<T>[] entries, long revision, ProjectionEntries<T> projected)
     {
         _projectedSourceRevision = revision;
         _sourcePositions.Clear();
         _incrementalEligible = _dependencies.Count != 0 &&
             _items.Keys.All(static item => item is IGeneratedObservableModel);
-        if (!_incrementalEligible) return;
+        if (!_incrementalEligible) { _visiblePositions = []; return; }
 
         foreach (var subscription in _items.Values) subscription.SourceIndex = -1;
         for (int i = 0; i < entries.Length; i++)
@@ -231,9 +251,17 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
             if (entries[i].Item is IObservableState state && _items.TryGetValue(state, out var subscription))
                 subscription.SourceIndex = subscription.SourceIndex == -1 ? i : -2;
         }
+        if (_visiblePositions.Length != entries.Length) _visiblePositions = new int[entries.Length];
+        Array.Fill(_visiblePositions, -1);
+        UpdateVisiblePositions(projected, 0, projected.Count);
     }
 
-    private bool TryProjectSingle(IObservableState state, out UiCollectionEntry<T>[] next,
+    private void UpdateVisiblePositions(ProjectionEntries<T> entries, int start, int end)
+    {
+        for (int i = start; i < end; i++) _visiblePositions[_sourcePositions[entries[i].Id]] = i;
+    }
+
+    private bool TryProjectSingle(IObservableState state, out ProjectionEntries<T> next,
         out IReadOnlyList<UiCollectionChange<T>>? changes)
     {
         next = _entries;
@@ -245,21 +273,21 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
 
         var entry = _source.GetEntry(subscription.SourceIndex);
         if (!ReferenceEquals(entry.Item, state)) return false;
-        int oldIndex = IndexOfEntry(entry.Id);
+        int oldIndex = _visiblePositions[subscription.SourceIndex];
         bool include = _options.Filter?.Invoke(entry.Item) ?? true;
         if (!include)
         {
             if (oldIndex < 0) return true;
-            next = new UiCollectionEntry<T>[_entries.Length - 1];
-            Array.Copy(_entries, 0, next, 0, oldIndex);
-            Array.Copy(_entries, oldIndex + 1, next, oldIndex, next.Length - oldIndex);
+            next = _entries.RemoveAt(oldIndex);
             changes = CollectionDiff<T>.Single(CollectionDiff<T>.Remove(oldIndex, [entry]));
+            _visiblePositions[subscription.SourceIndex] = -1;
+            UpdateVisiblePositions(next, oldIndex, next.Count);
             return true;
         }
 
         // All other entries retain their previous relative order. Search the conceptual
         // array without the changed occurrence, including source order as the stable tie-break.
-        int low = 0, high = _entries.Length - (oldIndex >= 0 ? 1 : 0);
+        int low = 0, high = _entries.Count - (oldIndex >= 0 ? 1 : 0);
         while (low < high)
         {
             int middle = low + (high - low) / 2;
@@ -275,21 +303,15 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
         if (oldIndex == newIndex) return true;
         if (oldIndex < 0)
         {
-            next = new UiCollectionEntry<T>[_entries.Length + 1];
-            Array.Copy(_entries, 0, next, 0, newIndex);
-            Array.Copy(_entries, newIndex, next, newIndex + 1, _entries.Length - newIndex);
-            next[newIndex] = entry;
+            next = _entries.Insert(newIndex, entry);
             changes = CollectionDiff<T>.Single(CollectionDiff<T>.Add(newIndex, [entry]));
+            UpdateVisiblePositions(next, newIndex, next.Count);
             return true;
         }
 
-        next = (UiCollectionEntry<T>[])_entries.Clone();
-        if (oldIndex < newIndex)
-            Array.Copy(_entries, oldIndex + 1, next, oldIndex, newIndex - oldIndex);
-        else
-            Array.Copy(_entries, newIndex, next, newIndex + 1, oldIndex - newIndex);
-        next[newIndex] = entry;
+        next = _entries.Move(oldIndex, newIndex);
         changes = CollectionDiff<T>.Single(CollectionDiff<T>.Move(oldIndex, newIndex, [entry]));
+        UpdateVisiblePositions(next, Math.Min(oldIndex, newIndex), Math.Max(oldIndex, newIndex) + 1);
         return true;
     }
 

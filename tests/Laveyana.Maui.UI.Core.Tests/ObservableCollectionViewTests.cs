@@ -400,6 +400,189 @@ public sealed class ObservableCollectionViewTests
         Assert.That(comparisons, Is.Zero);
     }
 
+    [Test]
+    public void ImmutablePagesMatchListAcrossBoundaryEditsAndRetainEveryCapturedVersion()
+    {
+        var source = new UiObservableCollection<int>(Enumerable.Range(0, 770));
+        var entries = source.CaptureEntries();
+        var expected = entries.Take(513).ToList();
+        var pages = ProjectionEntries<int>.FromArray(expected.ToArray());
+        var retained = new List<(ProjectionEntries<int> Pages, UiCollectionEntry<int>[] Expected)>();
+        var random = new Random(606);
+        for (int i = 0; i < 2500; i++)
+        {
+            if (i % 31 == 0) retained.Add((pages, expected.ToArray()));
+            int index;
+            switch (random.Next(3))
+            {
+                case 0:
+                    index = random.Next(expected.Count + 1);
+                    var inserted = entries[random.Next(entries.Count)];
+                    pages = pages.Insert(index, inserted);
+                    expected.Insert(index, inserted);
+                    break;
+                case 1 when expected.Count > 0:
+                    index = random.Next(expected.Count);
+                    pages = pages.RemoveAt(index);
+                    expected.RemoveAt(index);
+                    break;
+                case 2 when expected.Count > 0:
+                    int old = random.Next(expected.Count), next = random.Next(expected.Count);
+                    pages = pages.Move(old, next);
+                    var moved = expected[old];
+                    expected.RemoveAt(old);
+                    expected.Insert(next, moved);
+                    break;
+            }
+            Assert.That(pages.SequenceEqual(expected), Is.True, $"edit {i}");
+            Assert.That(pages.Count, Is.EqualTo(expected.Count));
+            if (expected.Count > 0)
+            {
+                index = random.Next(expected.Count);
+                Assert.That(pages[index], Is.EqualTo(expected[index]));
+            }
+        }
+        foreach (var snapshot in retained)
+            Assert.That(snapshot.Pages.SequenceEqual(snapshot.Expected), Is.True);
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = pages[-1]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = pages[pages.Count]);
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(255)]
+    [TestCase(256)]
+    [TestCase(257)]
+    [TestCase(512)]
+    public void PageBoundaryAppendPrependRemoveAndMovePreserveSnapshots(int count)
+    {
+        var source = new UiObservableCollection<int>(Enumerable.Range(0, count + 1));
+        var original = source.CaptureEntries().Take(count).ToArray();
+        var pages = ProjectionEntries<int>.FromArray(original);
+        var extra = source.GetEntry(count);
+        var appended = pages.Insert(count, extra);
+        Assert.That(appended.SequenceEqual(original.Append(extra)), Is.True);
+        Assert.That(appended.RemoveAt(count).SequenceEqual(original), Is.True);
+        var prepended = pages.Insert(0, extra);
+        Assert.That(prepended.SequenceEqual(original.Prepend(extra)), Is.True);
+        Assert.That(prepended.RemoveAt(0).SequenceEqual(original), Is.True);
+        Assert.That(appended.Move(count, 0).SequenceEqual(prepended), Is.True);
+        Assert.That(prepended.Move(0, count).SequenceEqual(appended), Is.True);
+        Assert.That(pages.SequenceEqual(original), Is.True);
+    }
+
+    [Test]
+    public void ProjectionSnapshotsAndEnumeratorsKeepOldOrderAcrossMovesAndVisibilityEdits()
+    {
+        var items = Enumerable.Range(0, 1025).Select(i => new ObservableTrack { TrackId = i, Rank = i }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = static item => item.Visible,
+            Sort = Comparer<ObservableTrack>.Create(static (a, b) => a.Rank.CompareTo(b.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank).On(ObservableTrack.ObservableKeys.Visible),
+        });
+        var snapshot = view.CaptureEntries();
+        var ids = snapshot.Select(entry => entry.Id).ToArray();
+        using var iterator = view.GetEnumerator();
+        items[256].Rank = 2000;
+        items[511].Visible = false;
+        items[512].Rank = -1;
+        items[511].Visible = true;
+        Assert.That(view.CaptureEntries().SequenceEqual(source.CaptureEntries().OrderBy(entry => entry.Item.Rank)), Is.True);
+        Assert.That(snapshot.Select(entry => entry.Id), Is.EqualTo(ids));
+        var traversed = new List<int>();
+        while (iterator.MoveNext()) traversed.Add(iterator.Current.TrackId);
+        Assert.That(traversed, Is.EqualTo(Enumerable.Range(0, items.Length)));
+        source.Move(0, source.Count - 1);
+        items[0].Rank = -2;
+        Assert.That(view.CaptureEntries().SequenceEqual(source.CaptureEntries().OrderBy(entry => entry.Item.Rank)), Is.True);
+        var copied = new ObservableTrack[view.Count + 2];
+        ((ICollection)view).CopyTo(copied, 1);
+        Assert.That(copied.Skip(1).Take(view.Count), Is.EqualTo(view));
+    }
+
+    [Test]
+    public void MixedMembershipAndPropertyEditsRebuildThePositionIndexWithoutLosingOccurrences()
+    {
+        var random = new Random(607);
+        var items = Enumerable.Range(0, 620).Select(i => new ObservableTrack
+            { TrackId = i, Rank = i % 23, Visible = i % 7 != 0 }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = static item => item.Visible,
+            Sort = Comparer<ObservableTrack>.Create(static (a, b) => a.Rank.CompareTo(b.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank)
+                .On(ObservableTrack.ObservableKeys.Visible),
+        });
+        var old = view.CaptureEntries();
+        var oldIds = old.Select(entry => entry.Id).ToArray();
+        var replay = old.ToList();
+        view.BatchChanged += (_, batch) =>
+        {
+            if (batch.IsReset) { replay = view.CaptureEntries().ToList(); return; }
+            foreach (var change in batch.Changes)
+            {
+                if (change.OldEntries.Count != 0)
+                {
+                    Assert.That(replay.Skip(change.OldIndex).Take(change.OldEntries.Count)
+                        .Select(entry => entry.Id), Is.EqualTo(change.OldEntries.Select(entry => entry.Id)));
+                    replay.RemoveRange(change.OldIndex, change.OldEntries.Count);
+                }
+                if (change.NewEntries.Count != 0)
+                    replay.InsertRange(change.NewIndex, change.NewEntries);
+            }
+            Assert.That(replay.SequenceEqual(view.CaptureEntries()), Is.True);
+        };
+        for (int i = 0; i < 300; i++)
+        {
+            var selected = items[random.Next(items.Length)];
+            switch (i % 6)
+            {
+                case 0: source.Insert(random.Next(source.Count + 1), selected); break;
+                case 1: selected.Rank = random.Next(60); break;
+                case 2: source.RemoveAt(random.Next(source.Count)); break;
+                case 3: selected.Visible = !selected.Visible; break;
+                case 4: source[random.Next(source.Count)] = selected; break;
+                case 5: source.Move(random.Next(source.Count), random.Next(source.Count)); break;
+            }
+            Assert.That(view.CaptureEntries().SequenceEqual(source.CaptureEntries()
+                .Where(entry => entry.Item.Visible).OrderBy(entry => entry.Item.Rank)), Is.True, $"edit {i}");
+            Assert.That(replay.SequenceEqual(view.CaptureEntries()), Is.True);
+        }
+        Assert.That(old.Select(entry => entry.Id), Is.EqualTo(oldIds));
+    }
+
+    [Test, Category("Stress")]
+    public void LocalMovesInHundredThousandEntriesDoNotAllocateAFullProjectionPerEdit()
+    {
+        const int count = 100_000, edits = 128;
+        var items = Enumerable.Range(0, count).Select(i => new ObservableTrack { TrackId = i, Rank = i * 2 }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Sort = Comparer<ObservableTrack>.Create(static (a, b) => a.Rank.CompareTo(b.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank),
+        });
+        var item = items[50_000];
+        item.Rank += 3;
+        item.Rank -= 3;
+        var snapshot = view.CaptureEntries();
+        long revision = view.Revision;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < edits; i++) item.Rank += i % 2 == 0 ? 3 : -3;
+        var elapsed = clock.Elapsed;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.That(view.Revision - revision, Is.EqualTo(edits));
+        Assert.That(view.CaptureEntries().SequenceEqual(snapshot), Is.True);
+        // A 100k-entry full copy alone would exceed 300 MB across these edits.
+        // Leave a generous budget for page directories, state commits and notifications.
+        Assert.That(allocated / edits, Is.LessThan(128 * 1024L));
+        TestContext.WriteLine($"Local projection moves: {count} entries, {edits} edits, {elapsed.TotalMilliseconds:F2} ms, {allocated / (double)edits:F1} B/edit");
+    }
+
     private sealed class QueueDispatcher : IUiDispatcher
     {
         private readonly Queue<Action> _callbacks = new();
