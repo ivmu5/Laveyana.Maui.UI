@@ -108,6 +108,32 @@ public sealed class UiNavigationScope : IAsyncDisposable
     public Task<UiNavigationOutcome> BackAsync(CancellationToken cancellationToken = default) =>
         ExecuteAsync(UiNavigationAction.Back, _history.Back, UiNavigationStatus.NotHandled, cancellationToken);
 
+    internal Task<UiNavigationOutcome> BackInHistoryAsync(CancellationToken cancellationToken) =>
+        ExecuteAsync(UiNavigationAction.Back, _history.BackInHistory, UiNavigationStatus.NotHandled, cancellationToken);
+
+    internal Task<UiNavigationOutcome> DismissTemporaryAsync(CancellationToken cancellationToken) =>
+        ExecuteAsync(UiNavigationAction.Back, before => before.Temporary is null ? null : _history.BackInHistory(before),
+            UiNavigationStatus.NotHandled, cancellationToken);
+
+    internal async ValueTask<UiNavigationOutcome> ConfirmDepartureAsync(UiNavigationAction action, CancellationToken cancellationToken)
+    {
+        if (!TryBeginOperation(cancellationToken)) return new(UiNavigationStatus.Cancelled, Snapshot);
+        try
+        {
+            var before = Snapshot;
+            if (before.Current is null) return new(UiNavigationStatus.NotHandled, before);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Stopping);
+            linked.Token.ThrowIfCancellationRequested();
+            var change = new UiNavigationPresentation(action, before.Current, null);
+            if (!await _presenter.CanLeaveAsync(change, linked.Token).ConfigureAwait(false))
+                return new(UiNavigationStatus.Rejected, Snapshot);
+            linked.Token.ThrowIfCancellationRequested();
+            return ReferenceEquals(before, Snapshot) ? new(UiNavigationStatus.NotHandled, before)
+                : new(UiNavigationStatus.Superseded, Snapshot);
+        }
+        finally { EndOperation(); }
+    }
+
     /// <summary>Moves forward in a retained history.</summary>
     public Task<UiNavigationOutcome> ForwardAsync(CancellationToken cancellationToken = default) =>
         ExecuteAsync(UiNavigationAction.Forward, _history.Forward, UiNavigationStatus.NotHandled, cancellationToken);
@@ -173,11 +199,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
     private async Task<UiNavigationOutcome> ExecuteAsync(UiNavigationAction action, Func<UiNavigationSnapshot, UiNavigationSnapshot?> plan,
         UiNavigationStatus emptyStatus, CancellationToken cancellationToken, Action? completeResult = null)
     {
-        lock (_gate)
-        {
-            if (_closing || cancellationToken.IsCancellationRequested) return new(UiNavigationStatus.Cancelled, Snapshot);
-            _operations++;
-        }
+        if (!TryBeginOperation(cancellationToken)) return new(UiNavigationStatus.Cancelled, Snapshot);
 
         IUiNavigationActivation? activation = null;
         try
@@ -237,12 +259,27 @@ public sealed class UiNavigationScope : IAsyncDisposable
                 try { await activation.DisposeAsync().ConfigureAwait(false); }
                 catch (Exception failure) { LastCallbackError = Error("navigation.cleanup", failure); }
             }
-            lock (_gate)
-            {
-                if (--_operations == 0) _drained?.TrySetResult();
-            }
-            DeliverNotifications();
+            EndOperation();
         }
+    }
+
+    private bool TryBeginOperation(CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_closing || cancellationToken.IsCancellationRequested) return false;
+            _operations++;
+            return true;
+        }
+    }
+
+    private void EndOperation()
+    {
+        lock (_gate)
+        {
+            if (--_operations == 0) _drained?.TrySetResult();
+        }
+        DeliverNotifications();
     }
 
     private UiNavigationOutcome Failure(string code, Exception error) => new(UiNavigationStatus.Failed, Snapshot, Error(code, error));

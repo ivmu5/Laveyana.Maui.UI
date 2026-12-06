@@ -416,6 +416,28 @@ Register observable subscriptions, timers, and animations with `TrackVisual` so 
 
 Implement `IUiPageRestorationTarget` on the view, view model, or state to restore scroll offsets, search, stable selection keys, and category as history entries reactivate. Resolve the saved keys against current data in `Restore`. `IUiPageSessionStore` provides an optional contract for app-encoded history and snapshots across application restarts.
 
+### Platform navigation input
+
+Create a `UiInputRouter` on the window dispatcher. Register the selected nested scope, the page scope, and the Home fallback. Keep each registration for the lifetime of its target. Back checks the modal, overlay, focused input, nested scope, page scope, workspace, Home, and platform in that order. Only `NotHandled` advances. Home uses the navigation guards for leaving the active pages.
+
+```csharp
+using Laveyana.Maui.UI.Input;
+
+var input = new UiInputRouter(dispatcher);
+using var pageInput = input.RegisterNavigation(UiInputLayer.PageScope, navigation);
+using var homeInput = input.RegisterHome(navigation);
+
+workspaceBuilder.View(UiWorkspaceSlots.Header, _ => new UiNavigationBar(input));
+```
+
+Place `UiBackButton`, `UiForwardButton`, `UiHomeButton`, or `UiNavigationBar` in a header slot or any MAUI layout. The same router accepts `Refresh` and `Cancel` from app commands. Supply a gesture resolver to remap a binding or return `null` to leave it to the native control.
+
+On Windows, call `UiWindowsInputAdapter.Attach(window, input)` after the WinUI content is available. The adapter handles XBUTTON1/2, Alt+Left/Right, and Escape. If using `UiWindowsChrome`, set `UiChromeOptions.InputRouter` to the same router so Escape reaches the fullscreen action at the workspace layer.
+
+On Android, create `UiAndroidInputAdapter` after the activity initializes and dispose it in `OnDestroy`. It connects to AndroidX system Back. Forward events from `DispatchKeyEvent` and `DispatchGenericMotionEvent` to `ProcessKey` and `ProcessGenericMotion` and defer to the base implementation when they return `false`. Call `CancelPendingPresses` when `OnWindowFocusChanged` reports focus loss. Android decides which system Back events reach the activity when the IME is open. The router also dismisses a visible IME at its Focus layer when the event reaches it.
+
+Physical Back bindings with down/up events fire on release or turn into Home after a 600 ms hold, with one action per press. Android predictive Back exposes start, progress, commit, and cancellation through `PredictiveBackChanged`. Enable predictive Back in the application manifest to receive platform gesture progress. Use `SetSystemBackEnabled(false)` when Android should own Back and its system animation, for example when the app is at its root and no surface needs to handle Back.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.

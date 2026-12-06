@@ -26,11 +26,14 @@ internal sealed class NavigationHistory(UiNavigationOptions options)
 
     internal UiNavigationSnapshot? Back(UiNavigationSnapshot before)
     {
-        if (before.Temporary is not null) return Next(before, before.Entries, before.Position);
-        if (before.Position > 0) return Move(before, before.Position - 1);
+        if (BackInHistory(before) is { } previous) return previous;
         if (before.Current?.Page.Equals(options.HomePage) == true) return null;
         return Home(before);
     }
+
+    internal UiNavigationSnapshot? BackInHistory(UiNavigationSnapshot before) => before.Temporary is not null
+        ? Next(before, before.Entries, before.Position)
+        : before.Position > 0 ? Move(before, before.Position - 1) : null;
 
     internal UiNavigationSnapshot? Forward(UiNavigationSnapshot before) =>
         options.Mode == UiNavigationMode.History && before.Temporary is null && before.Position + 1 < before.Entries.Length
