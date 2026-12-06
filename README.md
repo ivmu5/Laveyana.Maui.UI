@@ -270,6 +270,8 @@ A single-flight key joins compatible work in the same group. Cancel a wait indep
 
 `IObservableState` exposes property change notifications, batched updates and snapshots of committed revisions. Apply mutations on the owning context and read committed snapshots from background work. Computed properties evaluate in dependency order and an unchanged value leaves the revision intact.
 
+[State ownership (S01)](docs/v1-state-ownership.md): generated models and collections now enforce their construction owner. Initialize snapshots on the owner before sharing them with workers; use `UiStateOwner` for explicitly dispatched shared state.
+
 Keep the handle returned by `Subscribe` while the observer is active. Suspension affects that observer's delivery and continues ordinary property notifications. A full buffer refreshes the observer from the current snapshot when it resumes.
 
 Declare observable properties with the analyzer included in the `Laveyana.Maui.UI` package. Model compilation uses C# 14 from the .NET 10 SDK.

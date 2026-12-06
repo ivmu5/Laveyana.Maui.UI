@@ -183,7 +183,7 @@ public sealed class ObservableStateCoreTests
     }
 
     [Test]
-    public async Task BackgroundSnapshotsContainOneConsistentBatch()
+    public void BackgroundSnapshotsContainOneConsistentBatch()
     {
         var state = new ObservableStateCore();
         var first = state.Register(First, 0);
@@ -203,7 +203,7 @@ public sealed class ObservableStateCoreTests
 
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            started.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             for (int i = 1; i <= 500; i++)
             {
                 using var batch = state.BeginUpdate();
@@ -213,7 +213,7 @@ public sealed class ObservableStateCoreTests
         }
         finally { finished.Cancel(); }
 
-        await reading.WaitAsync(TimeSpan.FromSeconds(10));
+        reading.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
         Assert.That(state.Revision, Is.EqualTo(500));
     }
 

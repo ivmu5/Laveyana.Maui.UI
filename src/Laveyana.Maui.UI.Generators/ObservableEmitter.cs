@@ -29,7 +29,7 @@ internal static class ObservableEmitter
         EmitMetadata(source, model);
         if (model.EntityKey is { } entity)
             source.Line($"{entity.TypeName} {EntityInterface}<{entity.TypeName}>.EntityKey => this.@{entity.Name};");
-        if (!model.HasGeneratedBase) EmitState(source, model.HasPublisher);
+        if (!model.HasGeneratedBase) EmitState(source, model.HasPublisher, model.IsSealed);
         EmitRegistration(source, model);
         foreach (var property in model.Properties.Items)
         {
@@ -47,7 +47,12 @@ internal static class ObservableEmitter
             }
             else if (property.InitializesCollection)
             {
-                source.Line($"{property.Accessibility} partial {property.TypeName} @{property.Name} => field ??= new();");
+                source.Open($"{property.Accessibility} partial {property.TypeName} @{property.Name}");
+                source.Open("get");
+                source.Line("__LaveyanaOwner.VerifyAccess();");
+                source.Line("return field ??= new(owner: __LaveyanaOwner);");
+                source.Close();
+                source.Close();
             }
         }
 
@@ -83,14 +88,16 @@ internal static class ObservableEmitter
         source.Close(");");
     }
 
-    private static void EmitState(SourceBuilder source, bool hasPublisher)
+    private static void EmitState(SourceBuilder source, bool hasPublisher, bool isSealed)
     {
+        source.Line($"{(isSealed ? "private" : "protected")} readonly {State}UiStateOwner __LaveyanaOwner = {State}UiStateOwner.Capture();");
         source.Line("private __LaveyanaRuntime? __LaveyanaInstance;");
         source.Line("private __LaveyanaRuntime __LaveyanaState =>");
         source.Line("    global::System.Threading.Volatile.Read(ref __LaveyanaInstance) ?? __LaveyanaCreateState();");
 
         source.Open("private __LaveyanaRuntime __LaveyanaCreateState()");
-        source.Line($"var state = new __LaveyanaRuntime(this, __LaveyanaRegister, {(hasPublisher ? "this" : "null")});");
+        source.Line("__LaveyanaOwner.VerifyAccess();");
+        source.Line($"var state = new __LaveyanaRuntime(this, __LaveyanaRegister, {(hasPublisher ? "this" : "null")}, __LaveyanaOwner);");
         source.Line("return global::System.Threading.Interlocked.CompareExchange(ref __LaveyanaInstance, state, null) ?? state;");
         source.Close();
 
@@ -110,8 +117,8 @@ internal static class ObservableEmitter
         source.Line($"{State}IUiStateSubscription {StateInterface}.Subscribe(global::System.Action<{State}UiStateChangeSet> observer, int pendingCapacity) =>");
         source.Line("    __LaveyanaState.Subscribe(observer, pendingCapacity);");
         source.Open($"private sealed class __LaveyanaRuntime : {Runtime}");
-        source.Line($"internal __LaveyanaRuntime(object sender, global::System.Action<{Runtime}.Registration> register, {Publisher}? publisher)");
-        source.Line("    : base(sender, register, publisher) { }");
+        source.Line($"internal __LaveyanaRuntime(object sender, global::System.Action<{Runtime}.Registration> register, {Publisher}? publisher, {State}UiStateOwner owner)");
+        source.Line("    : base(sender, register, publisher, owner) { }");
         source.Line($"internal void Write<__LaveyanaValue>({Key}<__LaveyanaValue> key, ref __LaveyanaValue backingField, __LaveyanaValue value) =>");
         source.Line("    Apply(key, ref backingField, value);");
         source.Line($"internal __LaveyanaValue Read<__LaveyanaValue>({Key}<__LaveyanaValue> key) => ReadComputed(key);");

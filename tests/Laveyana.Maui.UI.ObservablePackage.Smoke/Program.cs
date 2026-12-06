@@ -33,12 +33,14 @@ Require(committed.Get(MixerBase.ObservableKeys.Level) == 4 && committed.Get(Mixe
     "The committed snapshot did not contain both models.");
 Require(names.SequenceEqual([nameof(MixerBase.Level), nameof(Mixer.Trim), nameof(Mixer.Total)]), "Unexpected property notifications.");
 Require(model.ExistingBaseMember == 12, "The model lost its ordinary base type.");
-using var playing = new UiCollectionView<int>(model.Queue, new() { Filter = item => item > 0 });
-model.Queue.AddRange([1, 0, 1, 2]);
-var duplicate = playing.GetEntry(1).Id;
-model.Queue.Move(2, 0);
-Require(playing.SequenceEqual([1, 1, 2]) && playing.IndexOfEntry(duplicate) == 0,
-    "The generated collection did not retain the moved occurrence.");
+using (var playing = new UiCollectionView<int>(model.Queue, new() { Filter = item => item > 0 }))
+{
+    model.Queue.AddRange([1, 0, 1, 2]);
+    var duplicate = playing.GetEntry(1).Id;
+    model.Queue.Move(2, 0);
+    Require(playing.SequenceEqual([1, 1, 2]) && playing.IndexOfEntry(duplicate) == 0,
+        "The generated collection did not retain the moved occurrence.");
+}
 await using var entities = new EntityStore<int, PlaybackTrack>(new() { StrongCapacity = 0 },
     static (id, _) => ValueTask.FromResult<PlaybackTrack?>(new PlaybackTrack { TrackId = id }));
 var loaded = await entities.GetAsync(7);
@@ -54,6 +56,7 @@ var receipt = transaction.Set(member, MixerBase.ObservableKeys.Level, 8)
     .Commit();
 Require(receipt.TryGetValue(out var commit) && commit.Revision == 1 && member.Queue[0] == 3,
     "The generated writable key did not participate in an atomic transaction.");
+transaction.Dispose();
 await using var navigation = new UiNavigationScope(new PackagePresenter());
 var track = new UiPageKey<int>("track");
 await navigation.NavigateAsync(track.At(1));

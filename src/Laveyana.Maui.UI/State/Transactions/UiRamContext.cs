@@ -5,7 +5,7 @@ namespace Laveyana.Maui.UI.State.Transactions;
 /// <summary>Coordinates atomic RAM commits and snapshot reads on one owning context.</summary>
 public sealed class UiRamContext(IUiDispatcher? owner = null)
 {
-    private readonly int _creatingThread = Environment.CurrentManagedThreadId;
+    private readonly UiStateOwner _owner = UiStateOwner.Capture(owner);
     private int _readers;
     private bool _committing;
     private bool _publishing;
@@ -34,8 +34,7 @@ public sealed class UiRamContext(IUiDispatcher? owner = null)
 
     internal void VerifyAccess()
     {
-        if (owner?.IsDispatchRequired ?? Environment.CurrentManagedThreadId != _creatingThread)
-            throw new InvalidOperationException("RAM transactions and snapshot captures must use the owning context.");
+        _owner.VerifyAccess();
     }
 
     internal bool TryEnterCommit()

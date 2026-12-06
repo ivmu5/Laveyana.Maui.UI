@@ -49,22 +49,22 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
     /// <summary>Occurs after a committed projection change.</summary>
     public event NotifyCollectionChangedEventHandler? CollectionChanged
     {
-        add => _notifications.CollectionChanged += value;
-        remove => _notifications.CollectionChanged -= value;
+        add { _source.VerifyAccess(); _notifications.CollectionChanged += value; }
+        remove { _source.VerifyAccess(); _notifications.CollectionChanged -= value; }
     }
 
     /// <summary>Occurs when the visible count or an indexed value changes.</summary>
     public event PropertyChangedEventHandler? PropertyChanged
     {
-        add => _notifications.PropertyChanged += value;
-        remove => _notifications.PropertyChanged -= value;
+        add { _source.VerifyAccess(); _notifications.PropertyChanged += value; }
+        remove { _source.VerifyAccess(); _notifications.PropertyChanged -= value; }
     }
 
     /// <summary>Occurs once for each committed projection revision.</summary>
     public event EventHandler<UiCollectionChangeSet<T>>? BatchChanged
     {
-        add => _notifications.BatchChanged += value;
-        remove => _notifications.BatchChanged -= value;
+        add { _source.VerifyAccess(); _notifications.BatchChanged += value; }
+        remove { _source.VerifyAccess(); _notifications.BatchChanged -= value; }
     }
 
     /// <summary>Gets the latest committed view revision.</summary>
@@ -261,6 +261,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
 
     private void OnItemChanged(UiStateChangeSet batch)
     {
+        _source.VerifyAccess();
         if (_disposed) return;
         if (batch.IsInvalidation || batch.Changes.Any(change => change.Key is { } key && _dependencies.Contains(key)))
             Invalidate();
@@ -296,6 +297,7 @@ public sealed class UiCollectionView<T> : IReadOnlyList<T>, IList, INotifyCollec
 
     private void RefreshDeferred()
     {
+        _source.VerifyAccess();
         _scheduled = false;
         if (!_disposed && _refreshPending && !_source.IsUpdating) Refresh();
     }
