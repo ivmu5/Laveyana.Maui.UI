@@ -36,14 +36,19 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
     private readonly object _gate = new();
     private readonly SemaphoreSlim _flush = new(1, 1);
     private readonly Dictionary<TKey, UiEntityWrite<TKey, TSnapshot>> _pending;
+    private readonly Func<UiStateSnapshot, TSnapshot>? _snapshotSelector;
+    private int _autoSaveRunning;
 
     /// <summary>Creates a bounded save queue for an entity store and a persistence provider.</summary>
     public UiQueuedEntitySaver(EntityStore<TKey, TEntity> store, IUiEntityPersistenceProvider<TKey, TSnapshot> provider,
-        UiEntitySavePolicy? policy = null)
+        UiEntitySavePolicy? policy = null, Func<UiStateSnapshot, TSnapshot>? snapshotSelector = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _policy = policy ?? new();
+        if (snapshotSelector is not null && !store.TracksObservableChanges)
+            throw new ArgumentException("Automatic snapshots require TrackObservableChanges on the store.", nameof(snapshotSelector));
+        _snapshotSelector = snapshotSelector;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_policy.Capacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_policy.MaximumBatch);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_policy.FlushThreshold);
@@ -58,7 +63,11 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
     public int PendingCount { get { lock (_gate) return _pending.Count; } }
 
     /// <summary>Gets whether the queue has reached the configured scheduling threshold.</summary>
-    public bool IsFlushDue => PendingCount >= _policy.FlushThreshold;
+    public bool IsFlushDue => PendingCount >= _policy.FlushThreshold ||
+        (_snapshotSelector is not null && _store.TrackedDirtyCount >= _policy.FlushThreshold);
+
+    /// <summary>Gets whether the queue or automatically tracked store has unsaved changes.</summary>
+    public bool HasPendingChanges => PendingCount != 0 || (_snapshotSelector is not null && _store.TrackedDirtyCount != 0);
 
     /// <summary>Queues a snapshot with the current dirty ticket. Returns false if the ticket is stale or capacity is exhausted.</summary>
     public bool TryEnqueue(UiEntityWrite<TKey, TSnapshot> write)
@@ -90,6 +99,7 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         IReadOnlyList<UiEntitySaved<TKey>> saved;
         try
         {
+            FillFromTrackedStore();
             UiEntityWrite<TKey, TSnapshot>[] writes;
             lock (_gate) writes = _pending.Values.Take(_policy.MaximumBatch).ToArray();
             if (writes.Length == 0) return UiResult<UiEntityFlushReport<TKey>>.Success(new([], []));
@@ -132,6 +142,66 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
             }
         }
         return UiResult<UiEntityFlushReport<TKey>>.Success(new(saved, failures.AsReadOnly()));
+    }
+
+    // Called with the flush semaphore, never with the store lock. Refresh existing keys first,
+    // then admit new dirty keys up to the configured capacity. Unadmitted entities remain dirty.
+    private void FillFromTrackedStore()
+    {
+        if (_snapshotSelector is null) return;
+        UiEntityWrite<TKey, TSnapshot>[] pending;
+        lock (_gate) pending = _pending.Values.ToArray();
+        foreach (var old in pending)
+        {
+            var current = _store.CaptureTrackedDirty(old.Key);
+            if (current is not null && current.Ticket != old.DirtyTicket)
+                EnqueueTracked(current);
+        }
+        if (PendingCount >= _policy.Capacity) return;
+        foreach (var write in _store.CaptureTrackedDirty(_policy.Capacity))
+        {
+            bool alreadyQueued;
+            lock (_gate) alreadyQueued = _pending.TryGetValue(write.Key, out var old) && old.DirtyTicket == write.Ticket;
+            if (!alreadyQueued) EnqueueTracked(write);
+            if (PendingCount >= _policy.Capacity) break;
+        }
+    }
+
+    private void EnqueueTracked(EntityStore<TKey, TEntity>.TrackedWrite write) =>
+        TryEnqueue(new(write.Key, write.Snapshot.Revision, write.Ticket, _snapshotSelector!(write.Snapshot)));
+
+    /// <summary>Waits for dirty state, coalesces changes and flushes bounded batches until cancelled or a provider error occurs.</summary>
+    /// <remarks>Run once per saver under an external lifetime, without holding CPU or I/O permits while waiting.
+    /// On failure the caller may restart with its retry policy. This method does not start detached work.</remarks>
+    public async Task<UiResult<int>> RunAutoSaveAsync(TimeSpan coalesceDelay, CancellationToken cancellationToken)
+    {
+        if (_snapshotSelector is null) throw new InvalidOperationException("Automatic saving requires a snapshot selector.");
+        ArgumentOutOfRangeException.ThrowIfLessThan(coalesceDelay, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(coalesceDelay, TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+        if (Interlocked.CompareExchange(ref _autoSaveRunning, 1, 0) != 0)
+            throw new InvalidOperationException("An automatic save loop is already running.");
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await _store.WaitForTrackedDirtyAsync(cancellationToken).ConfigureAwait(false);
+                if (coalesceDelay > TimeSpan.Zero)
+                    await Task.Delay(coalesceDelay, cancellationToken).ConfigureAwait(false);
+                while (HasPendingChanges)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = await FlushAsync(cancellationToken).ConfigureAwait(false);
+                    if (result.Status == UiResultStatus.Cancelled) return UiResult<int>.Cancelled();
+                    if (!result.TryGetValue(out var report)) return UiResult<int>.Failure(result.Error!);
+                    if (report.Saved.Count == 0 && HasPendingChanges)
+                        return UiResult<int>.Failure(new("persistence.no-progress", "No pending write was acknowledged; retry with backoff."));
+                }
+            }
+        }
+        catch (OperationCanceledException) { return UiResult<int>.Cancelled(); }
+        catch (ObjectDisposedException) { return UiResult<int>.Failure(new("persistence.closed", "The entity store was closed.")); }
+        finally { Volatile.Write(ref _autoSaveRunning, 0); }
     }
 
     private UiEntitySaveAck<TKey>[]? ValidateAcknowledgements(UiEntityWrite<TKey, TSnapshot>[] writes,

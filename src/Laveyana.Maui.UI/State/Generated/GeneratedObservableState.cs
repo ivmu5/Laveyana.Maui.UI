@@ -118,6 +118,9 @@ public abstract class GeneratedObservableState : IObservableState
         /// <summary>Registers a writable generated property for typed transaction edits.</summary>
         public void Source<T>(UiKey<T> key, T initialValue, Action<object, T> write) => _core.Register(key, initialValue, write);
 
+        /// <summary>Excludes a registered source property from automatic persistence tracking.</summary>
+        public void ExcludeFromPersistence<T>(UiKey<T> key) => _core.ExcludeFromPersistence(key);
+
         /// <summary>Registers a computed property using previously registered dependencies.</summary>
         public void Computed<T>(UiKey<T> key, Func<T> evaluate, params string[] dependencies) =>
             _core.RegisterComputed(key, evaluate, Array.ConvertAll(dependencies, _core.ResolveProperty));
