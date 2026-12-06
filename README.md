@@ -292,7 +292,28 @@ Batch edits through `((IObservableState)model).BeginUpdate()` and read values fr
 
 Models can inherit an existing class. Mark each partial class that declares generated properties with `[ObservableObject]`. A generated hierarchy shares one state and publishes one revision per batch. Use the declaring class's keys and metadata for inherited properties. If the root already implements `INotifyPropertyChanged`, implement `IObservablePropertyChangedPublisher` to forward generated changes through its existing event.
 
-Observable properties can use initializers and restricted setters. Computed evaluators must have the declared return type and nullability and should be pure. Their dependencies must be valid when the model first uses a generated setter, computed getter, or state API. Initialize required inputs before using them in computations, for example with property initializers. The generator validates keys and emits metadata for `[ObservableCollection]`, `[Entity]`, `[EntityKey]`, and `[Transient]`. Collection behavior and entity storage are introduced in subsequent stages.
+Observable properties can use initializers and restricted setters. Computed evaluators must have the declared return type and nullability and should be pure. Their dependencies must be valid when the model first uses a generated setter, computed getter, or state API. Initialize required inputs before using them in computations, for example with property initializers. The generator validates keys and emits metadata for `[ObservableCollection]`, `[Entity]`, `[EntityKey]`, and `[Transient]`.
+
+### Observable collections
+
+`UiObservableCollection<T>` supports range inserts, removals and moves, nested updates, and synchronization by key. Each occurrence has its own entry ID, even when it contains the same item. `Synchronize(items, keySelector)` matches duplicates in their previous occurrence order. Replacing an item under the same key preserves its entry ID.
+
+```csharp
+using Laveyana.Maui.UI.State.Collections;
+
+using var audible = new UiCollectionView<MixerState>(mixers, new()
+{
+    Filter = static mixer => mixer.Level > 0,
+    Sort = Comparer<MixerState>.Create((left, right) => left.Level.CompareTo(right.Level)),
+    Dependencies = new UiCollectionDependencies().On(MixerState.ObservableKeys.Level),
+});
+```
+
+Views apply their own filters and stable sort. `Live` updates when the source or a declared key changes. `Deferred` uses the supplied owner dispatcher to coalesce refreshes. `OnDemand` updates when you call `Refresh()`. Dispose a view on its owning context to detach its subscriptions.
+
+Bind a collection or view directly to a MAUI `CollectionView.ItemsSource`. The standard event uses single-item changes or Reset. Use `BatchChanged` for detailed changes within the configured budget. A visual adapter can retain an entry ID with `GetEntry(index)` and recover its visible index after a refresh with `IndexOfEntry(id)`. `KeyBy` returns the visible entry IDs for each key, including duplicates.
+
+On an observable model, declare `[ObservableCollection] public partial UiObservableCollection<MixerState> Mixers { get; }` to generate one collection per instance. Collection mutations publish their own revisions and can be observed through `BatchChanged`.
 
 ### Appearance and settings
 

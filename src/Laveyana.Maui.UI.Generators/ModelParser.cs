@@ -158,6 +158,17 @@ internal sealed class ModelParser(INamedTypeSymbol type, Compilation compilation
                 !(IsEnumerable(property.Type) || property.Type.AllInterfaces.Any(IsEnumerable))))
             Report(GeneratorDiagnostics.Property, property, property.Name, "must have an IEnumerable<T> type for [ObservableCollection]");
 
+        bool initializesCollection = (kind & PropertyKind.Collection) != 0 && !source && !computed &&
+            property.IsPartialDefinition && property.PartialImplementationPart is null;
+        if (initializesCollection && (property.SetMethod is not null || property.IsVirtual || property.IsOverride ||
+            property.IsAbstract || property.IsExtern || property.NullableAnnotation != NullableAnnotation.NotAnnotated ||
+            !IsOwnedCollection(property.Type)))
+        {
+            Report(GeneratorDiagnostics.Property, property, property.Name,
+                "must be a non-nullable, get-only, non-virtual partial UiObservableCollection<T> when the generator initializes it");
+            return null;
+        }
+
         string? evaluator = null;
         EquatableArray<DependencyModel> dependencies = default;
         if (computed)
@@ -171,7 +182,7 @@ internal sealed class ModelParser(INamedTypeSymbol type, Compilation compilation
             ? AccessModifier(accessor, property) + (accessor.IsInitOnly ? "init" : "set")
             : null;
         return new PropertyModel(property.Name, property.Type.ToDisplayString(QualifiedType), Access(property.DeclaredAccessibility),
-            AccessModifier(property.GetMethod, property) + "get", setter, property.IsRequired, kind, evaluator, dependencies);
+            AccessModifier(property.GetMethod, property) + "get", setter, property.IsRequired, initializesCollection, kind, evaluator, dependencies);
     }
 
     private string? ParseEvaluator(IPropertySymbol property, AttributeData attribute)
@@ -314,6 +325,10 @@ internal sealed class ModelParser(INamedTypeSymbol type, Compilation compilation
 
     private static bool IsEnumerable(ITypeSymbol value) =>
         value.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T;
+
+    private static bool IsOwnedCollection(ITypeSymbol value) =>
+        value.OriginalDefinition.MetadataName == "UiObservableCollection`1" &&
+        value.ContainingNamespace.ToDisplayString() == StateNamespace + "Collections";
 
     private static IEnumerable<INamedTypeSymbol> Ancestors(INamedTypeSymbol value)
     {

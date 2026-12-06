@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI.State;
+using Laveyana.Maui.UI.State.Collections;
 
 var model = new Mixer();
 IObservableState state = model;
@@ -25,7 +26,13 @@ Require(committed.Get(MixerBase.ObservableKeys.Level) == 4 && committed.Get(Mixe
     "The committed snapshot did not contain both models.");
 Require(names.SequenceEqual([nameof(MixerBase.Level), nameof(Mixer.Trim), nameof(Mixer.Total)]), "Unexpected property notifications.");
 Require(model.ExistingBaseMember == 12, "The model lost its ordinary base type.");
-Console.WriteLine("The packaged generator produced a working observable hierarchy.");
+using var playing = new UiCollectionView<int>(model.Queue, new() { Filter = item => item > 0 });
+model.Queue.AddRange([1, 0, 1, 2]);
+var duplicate = playing.GetEntry(1).Id;
+model.Queue.Move(2, 0);
+Require(playing.SequenceEqual([1, 1, 2]) && playing.IndexOfEntry(duplicate) == 0,
+    "The generated collection did not retain the moved occurrence.");
+Console.WriteLine("The packaged generator produced a working observable hierarchy and collection.");
 
 static void Require(bool condition, string message)
 {
@@ -47,6 +54,8 @@ internal partial class MixerBase : ExistingBase
 internal sealed partial class Mixer : MixerBase
 {
     [Observable] public partial int Trim { get; set; } = 2;
+
+    [ObservableCollection] public partial UiObservableCollection<int> Queue { get; }
 
     [Computed(nameof(ComputeTotal), nameof(Level), nameof(Trim))]
     public partial int Total { get; }

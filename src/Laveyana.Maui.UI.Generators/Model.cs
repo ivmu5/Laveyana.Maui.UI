@@ -24,6 +24,7 @@ internal sealed record PropertyModel(
     string Getter,
     string? Setter,
     bool IsRequired,
+    bool InitializesCollection,
     PropertyKind Kind,
     string? Evaluator,
     EquatableArray<DependencyModel> Dependencies)

@@ -74,6 +74,7 @@ public sealed class ObservableGeneratorTests
     [TestCase("[ObservableObject] public partial class M { [Observable] public int Value { get; set; } }", "LUI003")]
     [TestCase("[ObservableObject] public partial class M { [Observable] public static partial int Value { get; set; } }", "LUI003")]
     [TestCase("[ObservableObject] public partial class M { [ObservableCollection] public int Value => 1; }", "LUI003")]
+    [TestCase("[ObservableObject] public partial class M { [ObservableCollection] public partial System.Collections.Generic.List<int> Value { get; } }", "LUI003")]
     [TestCase("[ObservableObject] public partial class M { public int ObservableKeys => 1; }", "LUI004")]
     [TestCase("[ObservableObject] public partial class M : System.ComponentModel.INotifyPropertyChanged { public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged; }", "LUI005")]
     [TestCase("[ObservableObject] public partial class M { [Computed(nameof(Get), \"Missing\")] public partial int Value { get; } private int Get() => 1; }", "LUI006")]
