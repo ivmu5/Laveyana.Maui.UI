@@ -18,7 +18,7 @@ namespace Laveyana.Maui.UI.Tests;
 [TestFixture]
 public sealed class WorkspaceIntegrationTests
 {
-    [Test]
+    [Test, Repeat(5)]
     public async Task SharedJobResultsResumeInHiddenWindowsAndEachWindowKeepsItsOwnHistory()
     {
         var groupKey = new UiKey<UiResourceGroup>("integration.resources");

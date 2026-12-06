@@ -14,6 +14,7 @@ public sealed class NavigationScopeTests
     [TestCase(false, true)]
     [TestCase(true, false)]
     [TestCase(true, true)]
+    [Repeat(5)]
     public async Task CallerCancellationPreventsCommitWhileLinkedCancellationIsDelayed(bool managed, bool applying)
     {
         var presenter = new Presenter();
@@ -318,6 +319,34 @@ public sealed class NavigationScopeTests
         Assert.That((await handle.Completion.WaitAsync(Deadline)).Value, Is.EqualTo("selected"));
         Assert.That(scope.Snapshot.Current!.Id, Is.EqualTo(cursor));
         Assert.That(scope.CanGoForward, Is.True);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CancellationDuringResultCloseKeepsTheSessionAvailableForRetry(bool managed)
+    {
+        var presenter = new Presenter();
+        await using var scope = new UiNavigationScope(presenter);
+        await using var service = managed ? new UiNavigationService(new(new InlineOwner()), scope) : null;
+        await scope.NavigateAsync(Track.At(1));
+        var result = (await scope.OpenForResultAsync<int, string>(Track, 2)).Value;
+        var before = scope.Snapshot;
+        using var caller = new CancellationTokenSource();
+        presenter.OnApply = (_, _) =>
+        {
+            caller.Cancel();
+            return ValueTask.CompletedTask;
+        };
+
+        var cancelled = await result.CompleteAsync("discarded", caller.Token).WaitAsync(Deadline);
+
+        Assert.That(cancelled.Status, Is.EqualTo(UiNavigationStatus.Cancelled));
+        Assert.That(scope.Snapshot, Is.SameAs(before));
+        Assert.That(presenter.Active, Is.SameAs(before.Current));
+        Assert.That(result.Completion.IsCompleted, Is.False);
+        presenter.OnApply = null;
+        Assert.That((await result.CompleteAsync("accepted").WaitAsync(Deadline)).Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That((await result.Completion.WaitAsync(Deadline)).Value, Is.EqualTo("accepted"));
     }
 
     [Test]
