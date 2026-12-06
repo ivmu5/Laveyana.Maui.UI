@@ -5,6 +5,8 @@ using Laveyana.Maui.UI.Navigation;
 using Laveyana.Maui.UI.State.Collections;
 using Laveyana.Maui.UI.State.Entities;
 using Laveyana.Maui.UI.State.Transactions;
+using System.Diagnostics.Tracing;
+using System.Text.Json;
 
 var model = new Mixer();
 IObservableState state = model;
@@ -62,7 +64,20 @@ Require(input.Resolve(UiInputGesture.MouseBack) == UiInputAction.Back, "The pack
 var back = await input.RouteAsync(new(UiInputAction.Back, UiInputSource.Mouse));
 Require(back.Status == UiInputStatus.Handled && navigation.Snapshot.Current?.Page.Get(track) == 1 && navigation.CanGoForward,
     "The packaged input router did not navigate back and retain the forward entry.");
-Console.WriteLine("The packaged observable, navigation, and input APIs passed their behavioral checks.");
+var diagnostics = new UiDiagnosticBuffer(2);
+var emitter = new UiDiagnostics(TimeProvider.System, diagnostics);
+emitter.TryWrite("smoke", "configured");
+emitter.TryWriteMetric("smoke", "navigation-revision", navigation.Snapshot.Revision);
+emitter.TryWrite("smoke", "sample-error", EventLevel.Warning, new UiError("smoke.failure", "A private source value."));
+await using var exported = new MemoryStream();
+await diagnostics.ExportAsync(exported);
+exported.Position = 0;
+using var report = JsonDocument.Parse(exported);
+var samples = report.RootElement.GetProperty("samples");
+Require(samples.GetArrayLength() == 2 && samples[0].GetProperty("value").GetDouble() == navigation.Snapshot.Revision &&
+    samples[1].GetProperty("error").GetBoolean() && !samples[1].TryGetProperty("message", out _),
+    "The packaged diagnostics did not export a bounded metadata snapshot.");
+Console.WriteLine("The packaged observable, navigation, input, and diagnostics APIs passed their behavioral checks.");
 
 static void Require(bool condition, string message)
 {

@@ -5,6 +5,12 @@ namespace Laveyana.Maui.UI.Animation;
 /// <param name="Elapsed">Elapsed seconds capped for rendering after a stall.</param>
 public readonly record struct UiRenderFrame(double Timestamp, float Elapsed);
 
+/// <summary>Counts display delivery for the scheduler's lifetime.</summary>
+/// <param name="SourceTicks">The number of active source callbacks.</param>
+/// <param name="WindowFrames">The number accepted by the window clock.</param>
+/// <param name="SubscriberCallbacks">The number of rendering callbacks issued after local limits.</param>
+public readonly record struct UiFrameUsage(long SourceTicks, long WindowFrames, long SubscriberCallbacks);
+
 /// <summary>Shares a display source among components owned by one UI thread or window.</summary>
 /// <remarks>Call this API and deliver source ticks on the owning UI thread.</remarks>
 public sealed class UiFrameScheduler : IDisposable
@@ -16,6 +22,7 @@ public sealed class UiFrameScheduler : IDisposable
     private bool _starting, _ticking, _disposed, _needsCompaction;
     private int _generation;
     private int _frameRateLimit;
+    private long _sourceTicks, _windowFrames, _subscriberCallbacks;
 
     /// <summary>Creates a scheduler with a source that starts on the first subscription.</summary>
     /// <param name="start">Starts delivery of monotonic seconds and returns the source lifetime.</param>
@@ -32,6 +39,9 @@ public sealed class UiFrameScheduler : IDisposable
             _frameRateLimit = value;
         }
     }
+
+    /// <summary>Gets frame delivery counters on the owning UI thread.</summary>
+    public UiFrameUsage GetUsage() => new(_sourceTicks, _windowFrames, _subscriberCallbacks);
 
     /// <summary>Delivers elapsed seconds. Zero accepts every available display tick.</summary>
     public IDisposable Subscribe(Action<float> update, int framesPerSecond = 0)
@@ -72,12 +82,16 @@ public sealed class UiFrameScheduler : IDisposable
 
     private void Tick(int generation, double stamp)
     {
-        if (_disposed || generation != _generation || _ticking || !_windowClock.TryAdvance(stamp, _frameRateLimit, out _)) return;
+        if (_disposed || generation != _generation || _ticking) return;
+        _sourceTicks++;
+        if (!_windowClock.TryAdvance(stamp, _frameRateLimit, out _)) return;
+        _windowFrames++;
         _ticking = true;
         try
         {
             int count = _subscriptions.Count;
-            for (int i = 0; i < count; i++) _subscriptions[i].Advance(stamp, _frameRateLimit);
+            for (int i = 0; i < count; i++)
+                if (_subscriptions[i].Advance(stamp, _frameRateLimit)) _subscriberCallbacks++;
         }
         finally
         {
@@ -113,11 +127,13 @@ public sealed class UiFrameScheduler : IDisposable
         private Action<UiRenderFrame>? _update = update;
         public bool Active => _owner is not null;
 
-        public void Advance(double stamp, int globalLimit)
+        public bool Advance(double stamp, int globalLimit)
         {
-            if (_update is not { } callback) return;
+            if (_update is not { } callback) return false;
             int limit = globalLimit > 0 && framesPerSecond >= globalLimit ? 0 : framesPerSecond;
-            if (_clock.TryAdvance(stamp, limit, out float elapsed)) callback(new(stamp, elapsed));
+            if (!_clock.TryAdvance(stamp, limit, out float elapsed)) return false;
+            callback(new(stamp, elapsed));
+            return true;
         }
 
         public void Detach()

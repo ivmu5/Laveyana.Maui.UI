@@ -76,6 +76,9 @@ public sealed class UiPageContext
     /// <summary>Gets whether managed visual work is currently active.</summary>
     public bool IsRendering { get; private set; }
 
+    /// <summary>Gets the owned visual activities, including tracked subscriptions, on the window UI thread.</summary>
+    public int VisualActivityCount => _owned.Count(static entry => entry.Resource is IUiPageVisualActivity);
+
     /// <summary>Gets the factory's current page state.</summary>
     public object? State { get; private set; }
 

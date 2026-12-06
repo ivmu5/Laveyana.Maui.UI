@@ -19,5 +19,7 @@
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.120" />
     <ProjectReference Include="../../src/Laveyana.Maui.UI/Laveyana.Maui.UI.csproj" />
     <ProjectReference Include="../../src/Laveyana.Maui.UI.Android/Laveyana.Maui.UI.Android.csproj" />
+    <ProjectReference Include="../../src/Laveyana.Maui.UI.Generators/Laveyana.Maui.UI.Generators.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
