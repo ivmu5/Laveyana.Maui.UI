@@ -29,7 +29,7 @@ public sealed class ComputedAttribute : Attribute
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class ObservableCollectionAttribute : Attribute;
 
-/// <summary>Identifies an observable model with one stable entity key.</summary>
+/// <summary>Generates the entity key contract for an observable model with one stable key.</summary>
 [AttributeUsage(AttributeTargets.Class, Inherited = false)]
 public sealed class EntityAttribute : Attribute;
 

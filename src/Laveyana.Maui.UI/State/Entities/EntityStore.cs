@@ -1,0 +1,549 @@
+using System.Diagnostics.CodeAnalysis;
+using Laveyana.Maui.UI.Core;
+
+namespace Laveyana.Maui.UI.State.Entities;
+
+/// <summary>Maintains one canonical instance per key within a session or other owning scope.</summary>
+/// <remarks>
+/// The loader must return restorable entities with stable keys. Registry operations are thread-safe.
+/// Mutations of entity state use the entity's owning context.
+/// </remarks>
+public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : notnull where TEntity : class
+{
+    private const int WeakSweepInterval = 16;
+    private const int WeakSweepBudget = 64;
+
+    private readonly object _gate = new();
+    private readonly Dictionary<TKey, Entry> _registry;
+    private readonly LinkedList<Entry> _evictable = new();
+    private readonly LinkedList<Entry> _weak = new();
+    private readonly HashSet<Flight> _activeLoads = [];
+    private readonly AsyncLocal<Flight?> _loading = new();
+    private readonly IEqualityComparer<TKey> _comparer;
+    private readonly Func<TEntity, TKey> _keySelector;
+    private readonly Func<TKey, CancellationToken, ValueTask<TEntity?>>? _loader;
+    private readonly TimeProvider _clock;
+    private readonly UiLifetime _lifetime;
+    private readonly Lazy<Task> _shutdown;
+    private readonly int _capacity;
+    private readonly double _idleTtl;
+    private readonly double _keepAlive;
+    private long _lastObservedTime = long.MinValue;
+    private long _dirtyTicket;
+    private int _strongCount;
+    private int _operations;
+    private bool _disposed;
+
+    /// <summary>Creates a store for entities implementing <see cref="IUiEntity{TKey}"/>, including generated models.</summary>
+    /// <param name="options">The strong retention policy for clean entities.</param>
+    /// <param name="loader">The optional source of restorable entities. Without one, registrations remain strongly retained.</param>
+    /// <param name="clock">The monotonic time provider used for retention.</param>
+    /// <param name="comparer">An optional comparer for stable entity keys.</param>
+    public EntityStore(UiEntityStoreOptions? options = null, Func<TKey, CancellationToken, ValueTask<TEntity?>>? loader = null,
+        TimeProvider? clock = null, IEqualityComparer<TKey>? comparer = null)
+        : this(KeyFromEntityContract, options, loader, clock, comparer)
+    {
+    }
+
+    /// <summary>Creates a store with a key selector for existing entity models.</summary>
+    /// <param name="keySelector">Reads the entity's stable, non-null key.</param>
+    /// <param name="options">The strong retention policy for clean entities.</param>
+    /// <param name="loader">The optional source of restorable entities. Without one, registrations remain strongly retained.</param>
+    /// <param name="clock">The monotonic time provider used for retention.</param>
+    /// <param name="comparer">An optional comparer for stable entity keys.</param>
+    public static EntityStore<TKey, TEntity> WithKeySelector(Func<TEntity, TKey> keySelector,
+        UiEntityStoreOptions? options = null, Func<TKey, CancellationToken, ValueTask<TEntity?>>? loader = null,
+        TimeProvider? clock = null, IEqualityComparer<TKey>? comparer = null) =>
+        new(keySelector, options, loader, clock, comparer);
+
+    private EntityStore(Func<TEntity, TKey> keySelector, UiEntityStoreOptions? options,
+        Func<TKey, CancellationToken, ValueTask<TEntity?>>? loader, TimeProvider? clock, IEqualityComparer<TKey>? comparer)
+    {
+        _keySelector = keySelector ?? throw new ArgumentNullException(nameof(keySelector));
+        _loader = loader;
+        _clock = clock ?? TimeProvider.System;
+        options ??= new();
+        ArgumentOutOfRangeException.ThrowIfNegative(options.StrongCapacity);
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.KeepAlive, TimeSpan.Zero);
+        if (options.IdleTimeToLive != Timeout.InfiniteTimeSpan)
+            ArgumentOutOfRangeException.ThrowIfLessThan(options.IdleTimeToLive, TimeSpan.Zero);
+        _capacity = options.StrongCapacity;
+        long frequency = _clock.TimestampFrequency;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frequency);
+        _keepAlive = options.KeepAlive.TotalSeconds * frequency;
+        _idleTtl = options.IdleTimeToLive == Timeout.InfiniteTimeSpan ? double.PositiveInfinity : options.IdleTimeToLive.TotalSeconds * frequency;
+        _comparer = comparer ?? EqualityComparer<TKey>.Default;
+        _registry = new(_comparer);
+        _lifetime = new();
+        _shutdown = new(StopAsync);
+    }
+
+    /// <summary>Gets the number of entries, including weak identities awaiting cleanup and pending loads.</summary>
+    public int RegistryCount { get { lock (_gate) return _registry.Count; } }
+
+    /// <summary>Gets the number of strongly retained entities.</summary>
+    public int StrongCount { get { lock (_gate) return _strongCount; } }
+
+    /// <summary>Registers a local entity or returns the canonical entity already associated with its key.</summary>
+    /// <remarks>New registrations are dirty by default. Pass false when the instance can be restored by the loader.</remarks>
+    public TEntity Register(TEntity entity, bool isDirty = true)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        TKey key = GetKey(entity);
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            long now = ObserveTime(sample);
+            if (!_registry.TryGetValue(key, out var entry))
+            {
+                entry = new(key);
+                _registry.Add(key, entry);
+            }
+            if (entry.TryGetTarget(out var existing))
+            {
+                Retain(entry, existing, now);
+                Maintain(now);
+                return existing;
+            }
+
+            SetInstance(entry, entity, isDirty ? checked(++_dirtyTicket) : 0, now);
+            entry.Load?.Result.TrySetResult(entity);
+            entry.Load = null;
+            Maintain(now);
+            return entity;
+        }
+    }
+
+    /// <summary>Gets the existing canonical instance without invoking the loader.</summary>
+    public bool TryGet(TKey key, [NotNullWhen(true)] out TEntity? entity)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            long now = ObserveTime(sample);
+            if (!TryFind(key, out var entry, out entity)) return false;
+            Retain(entry, entity, now);
+            Maintain(now);
+            return true;
+        }
+    }
+
+    /// <summary>Gets or loads the canonical instance. Concurrent requests for a missing key share one load.</summary>
+    /// <remarks>The input token cancels only this wait. The owning store cancels the shared loader on disposal.</remarks>
+    public ValueTask<TEntity?> GetAsync(TKey key, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<TEntity?>(cancellationToken);
+        long sample = _clock.GetTimestamp();
+        Flight flight;
+        Flight? requiring = _loading.Value;
+        bool start = false;
+        Entry? missing;
+        lock (_gate)
+        {
+            EnsureActive();
+            long now = ObserveTime(sample);
+            if (TryFind(key, out var entry, out var entity))
+            {
+                Retain(entry, entity, now);
+                Maintain(now);
+                return ValueTask.FromResult<TEntity?>(entity);
+            }
+            if (_loader is null) return ValueTask.FromResult<TEntity?>(null);
+
+            if (!_registry.TryGetValue(key, out missing))
+            {
+                missing = new(key);
+                _registry.Add(key, missing);
+            }
+            if (missing.Load is { } pending)
+            {
+                flight = pending;
+            }
+            else
+            {
+                flight = new();
+                missing.Load = flight;
+                _activeLoads.Add(flight);
+                start = true;
+            }
+            if (requiring is not null) AddLoadDependency(requiring, flight);
+            Maintain(now);
+        }
+
+        if (start) _ = LoadAsync(missing, flight);
+        return new(requiring is null
+            ? flight.Result.Task.WaitAsync(cancellationToken)
+            : WaitForDependencyAsync(requiring, flight, cancellationToken));
+    }
+
+    /// <summary>Leases an existing entity without invoking the loader.</summary>
+    public bool TryAcquire(TKey key, [NotNullWhen(true)] out EntityLease<TEntity>? lease)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            long now = ObserveTime(sample);
+            if (!TryFind(key, out var entry, out var entity))
+            {
+                lease = null;
+                return false;
+            }
+            lease = Rent(entry, entity, now);
+            return true;
+        }
+    }
+
+    /// <summary>Gets or loads a canonical instance and leases it until the returned handle is disposed.</summary>
+    public async ValueTask<EntityLease<TEntity>?> AcquireAsync(TKey key, CancellationToken cancellationToken = default)
+    {
+        var entity = await GetAsync(key, cancellationToken).ConfigureAwait(false);
+        if (entity is null) return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            return Rent(_registry[key], entity, ObserveTime(sample));
+        }
+    }
+
+    /// <summary>Protects the canonical entity from eviction and returns a ticket for confirming its save.</summary>
+    /// <exception cref="KeyNotFoundException">There is no live entity with the specified key.</exception>
+    public long MarkDirty(TKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            if (!TryFind(key, out var entry, out var entity)) throw new KeyNotFoundException();
+            entry.DirtyTicket = checked(++_dirtyTicket);
+            long now = ObserveTime(sample);
+            Retain(entry, entity, now);
+            Maintain(now);
+            return entry.DirtyTicket;
+        }
+    }
+
+    /// <summary>Reads the current save ticket of a dirty canonical entity.</summary>
+    public bool TryGetDirtyTicket(TKey key, out long ticket)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        lock (_gate)
+        {
+            EnsureActive();
+            ticket = _registry.TryGetValue(key, out var entry) ? entry.DirtyTicket : 0;
+            return ticket > 0;
+        }
+    }
+
+    /// <summary>Clears the dirty flag only if the confirmed ticket is still current for the entity.</summary>
+    public bool MarkSaved(TKey key, long ticket)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ticket);
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            if (!_registry.TryGetValue(key, out var entry) || entry.DirtyTicket != ticket) return false;
+            entry.DirtyTicket = 0;
+            long now = ObserveTime(sample);
+            Retain(entry, entry.Strong!, now);
+            Maintain(now);
+            return true;
+        }
+    }
+
+    /// <summary>Releases strong retention of a clean, unleased, restorable entry after its keep-alive period.</summary>
+    /// <remarks>A live external reference still identifies the canonical instance.</remarks>
+    public bool TryEvict(TKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            long now = ObserveTime(sample);
+            if (!_registry.TryGetValue(key, out var entry) || entry.Position?.List != _evictable ||
+                Age(entry, now) < _keepAlive) return false;
+            Demote(entry);
+            return true;
+        }
+    }
+
+    /// <summary>Trims expired or excess strong entries and removes collected weak entries.</summary>
+    public void Prune()
+    {
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            EnsureActive();
+            TrimStrong(ObserveTime(sample));
+            SweepWeak(int.MaxValue);
+        }
+    }
+
+    /// <summary>Ends the scope, cancels shared loads and waits for their loaders to exit.</summary>
+    public ValueTask DisposeAsync()
+    {
+        if (_loading.Value is not null) throw new InvalidOperationException("An entity loader cannot dispose its owning store.");
+        return new(_shutdown.Value);
+    }
+
+    private static TKey KeyFromEntityContract(TEntity entity) => entity is IUiEntity<TKey> keyed
+        ? keyed.EntityKey
+        : throw new ArgumentException("Supply an explicit key selector for entities that do not implement IUiEntity<TKey>.", nameof(entity));
+
+    private TKey GetKey(TEntity entity)
+    {
+        TKey key = _keySelector(entity);
+        ArgumentNullException.ThrowIfNull(key);
+        return key;
+    }
+
+    private void EnsureActive() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    private bool TryFind(TKey key, [NotNullWhen(true)] out Entry? entry, [NotNullWhen(true)] out TEntity? entity)
+    {
+        entity = null;
+        if (!_registry.TryGetValue(key, out entry)) return false;
+        if (entry.TryGetTarget(out entity)) return true;
+        if (entry.Load is null)
+        {
+            Unlink(entry);
+            _registry.Remove(key);
+        }
+        entry = null;
+        return false;
+    }
+
+    private void SetInstance(Entry entry, TEntity entity, long dirtyTicket, long now)
+    {
+        entry.Weak = new(entity);
+        entry.DirtyTicket = dirtyTicket;
+        Retain(entry, entity, now);
+    }
+
+    private void Retain(Entry entry, TEntity entity, long now)
+    {
+        if (entry.Strong is null)
+        {
+            entry.Strong = entity;
+            _strongCount++;
+        }
+        entry.LastAccess = now;
+        if (_loader is not null && entry.DirtyTicket == 0 && entry.Leases == 0) Link(entry, _evictable);
+        else Unlink(entry);
+    }
+
+    private EntityLease<TEntity> Rent(Entry entry, TEntity entity, long now)
+    {
+        var lease = new EntityLease<TEntity>(entity, () => Release(entry));
+        entry.Leases = checked(entry.Leases + 1);
+        Retain(entry, entity, now);
+        Maintain(now);
+        return lease;
+    }
+
+    private void Release(Entry entry)
+    {
+        long sample = _clock.GetTimestamp();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            entry.Leases--;
+            long now = ObserveTime(sample);
+            Retain(entry, entry.Strong!, now);
+            Maintain(now);
+        }
+    }
+
+    private long ObserveTime(long sample) => _lastObservedTime = Math.Max(sample, _lastObservedTime);
+
+    private static double Age(Entry entry, long time) => unchecked((ulong)(time - entry.LastAccess));
+
+    private void Maintain(long now)
+    {
+        TrimStrong(now);
+        if (++_operations != WeakSweepInterval) return;
+        _operations = 0;
+        SweepWeak(WeakSweepBudget);
+    }
+
+    private void TrimStrong(long now)
+    {
+        while (_evictable.First is { Value: var oldest })
+        {
+            double age = Age(oldest, now);
+            if (age < _keepAlive || (_strongCount <= _capacity && age < _idleTtl)) break;
+            Demote(oldest);
+        }
+    }
+
+    private void Demote(Entry entry)
+    {
+        entry.Strong = null;
+        _strongCount--;
+        Link(entry, _weak);
+    }
+
+    private static void Link(Entry entry, LinkedList<Entry> list)
+    {
+        var position = entry.Position ??= new(entry);
+        position.List?.Remove(position);
+        list.AddLast(position);
+    }
+
+    private static void Unlink(Entry entry)
+    {
+        if (entry.Position is { } position) position.List?.Remove(position);
+    }
+
+    private void SweepWeak(int budget)
+    {
+        int count = Math.Min(budget, _weak.Count);
+        for (int i = 0; i < count; i++)
+        {
+            var entry = _weak.First!.Value;
+            if (entry.TryGetTarget(out _)) Link(entry, _weak);
+            else
+            {
+                Unlink(entry);
+                _registry.Remove(entry.Key);
+            }
+        }
+    }
+
+    private static void AddLoadDependency(Flight requiring, Flight required)
+    {
+        var toVisit = new Stack<Flight>();
+        var visited = new HashSet<Flight>();
+        toVisit.Push(required);
+        while (toVisit.TryPop(out var proposed))
+        {
+            if (ReferenceEquals(proposed, requiring))
+                throw new InvalidOperationException("Entity loads cannot form a dependency cycle.");
+            if (!visited.Add(proposed) || proposed.Dependencies is not { } dependencies) continue;
+            foreach (var child in dependencies.Keys)
+                if (!child.Result.Task.IsCompleted) toVisit.Push(child);
+        }
+
+        var awaiting = requiring.Dependencies ??= [];
+        awaiting[required] = awaiting.GetValueOrDefault(required) + 1;
+    }
+
+    private async Task<TEntity?> WaitForDependencyAsync(Flight requiring, Flight required, CancellationToken cancellationToken)
+    {
+        try { return await required.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        finally
+        {
+            lock (_gate)
+            {
+                var awaiting = requiring.Dependencies!;
+                if (awaiting[required] == 1) awaiting.Remove(required);
+                else awaiting[required]--;
+            }
+        }
+    }
+
+    private async Task LoadAsync(Entry entry, Flight flight)
+    {
+        var previous = _loading.Value;
+        _loading.Value = flight;
+        try
+        {
+            var token = _lifetime.Stopping;
+            token.ThrowIfCancellationRequested();
+            var instance = await _loader!(entry.Key, token).ConfigureAwait(false);
+            if (instance is not null && !_comparer.Equals(entry.Key, GetKey(instance)))
+                throw new InvalidOperationException("The loader returned an entity with a different key.");
+            long sample = _clock.GetTimestamp();
+            lock (_gate)
+            {
+                if (_disposed || entry.Load != flight) return;
+                entry.Load = null;
+                long now = ObserveTime(sample);
+                if (instance is null) _registry.Remove(entry.Key);
+                else SetInstance(entry, instance, 0, now);
+                flight.Result.TrySetResult(instance);
+                Maintain(now);
+            }
+        }
+        catch (Exception failure)
+        {
+            lock (_gate)
+            {
+                if (_disposed || entry.Load != flight) return;
+                entry.Load = null;
+                _registry.Remove(entry.Key);
+                if (failure is OperationCanceledException canceled) flight.Result.TrySetCanceled(canceled.CancellationToken);
+                else
+                {
+                    flight.Result.TrySetException(failure);
+                    // Observes the shared task even if all individual waiters have canceled.
+                    _ = flight.Result.Task.Exception;
+                }
+            }
+        }
+        finally
+        {
+            _loading.Value = previous;
+            lock (_gate)
+            {
+                _activeLoads.Remove(flight);
+                flight.Finished.TrySetResult();
+            }
+        }
+    }
+
+    private async Task StopAsync()
+    {
+        Flight[] active;
+        lock (_gate)
+        {
+            _disposed = true;
+            active = _activeLoads.ToArray();
+            _registry.Clear();
+            _evictable.Clear();
+            _weak.Clear();
+            _strongCount = 0;
+        }
+
+        var cancellation = _lifetime.DisposeAsync();
+        foreach (var flight in active) flight.Result.TrySetCanceled(_lifetime.Stopping);
+        try { await cancellation.ConfigureAwait(false); }
+        finally { await Task.WhenAll(active.Select(static flight => flight.Finished.Task)).ConfigureAwait(false); }
+    }
+
+    private sealed class Entry(TKey key)
+    {
+        internal TKey Key { get; } = key;
+        internal TEntity? Strong;
+        internal WeakReference<TEntity>? Weak;
+        internal Flight? Load;
+        internal LinkedListNode<Entry>? Position;
+        internal int Leases;
+        internal long LastAccess;
+        internal long DirtyTicket;
+
+        internal bool TryGetTarget([NotNullWhen(true)] out TEntity? entity)
+        {
+            entity = Strong;
+            return entity is not null || (Weak is not null && Weak.TryGetTarget(out entity));
+        }
+    }
+
+    private sealed class Flight
+    {
+        internal TaskCompletionSource<TEntity?> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Dictionary<Flight, int>? Dependencies;
+    }
+}

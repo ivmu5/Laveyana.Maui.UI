@@ -315,6 +315,26 @@ Bind a collection or view directly to a MAUI `CollectionView.ItemsSource`. The s
 
 On an observable model, declare `[ObservableCollection] public partial UiObservableCollection<MixerState> Mixers { get; }` to generate one collection per instance. Collection mutations publish their own revisions and can be observed through `BatchChanged`.
 
+### Entity identity
+
+```csharp
+using Laveyana.Maui.UI.State;
+using Laveyana.Maui.UI.State.Entities;
+
+[ObservableObject, Entity]
+public sealed partial class TrackState
+{
+    [EntityKey] public required Guid Id { get; init; }
+    [Observable] public partial string Title { get; set; } = "";
+}
+```
+
+Resolve a shared `EntityStore<Guid, TrackState>` from the owning session scope. `GetAsync` joins a load already in flight for the same key. `AcquireAsync` also returns a lease that holds the canonical instance in the strong cache until disposal. A caller's cancellation token cancels only its wait. Disposing the store cancels and joins its loaders. For existing models, create a store with `WithKeySelector`.
+
+With a loader, clean and unleased entities are eligible for LRU and idle TTL eviction after the keep-alive period. A live external reference retains its canonical identity after eviction. Use `Prune()` to apply the policy and remove collected weak entries. A store without a loader retains all registered entities for the scope.
+
+`Register` treats new entities as dirty by default. Call `MarkDirty` when editing the canonical instance, then use its dirty ticket with `MarkSaved` after the save succeeds. A newer ticket protects later edits from an older acknowledgement.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.

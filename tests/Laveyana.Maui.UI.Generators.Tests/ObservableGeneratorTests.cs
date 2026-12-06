@@ -67,6 +67,28 @@ public sealed class ObservableGeneratorTests
         Assert.That(Emit(Compile(derivedInput)), Is.Not.Empty);
     }
 
+    [Test]
+    public void CompilesAClosedGenericEntityContractFromAnotherAssembly()
+    {
+        var provider = Compile(CompilationOf("EntitiesProvider", Tree("""
+            namespace Provider;
+            [ObservableObject, Entity]
+            public partial class Base<TKey> where TKey : notnull
+            {
+                [EntityKey] public required TKey Id { get; init; }
+            }
+            """, "BaseEntity.cs")));
+        var consumer = CompilationOf("EntitiesConsumer", Tree("""
+            namespace Consumer;
+            [ObservableObject, Entity]
+            public sealed partial class Model : Provider.Base<string>;
+            """, "DerivedEntity.cs")).AddReferences(MetadataReference.CreateFromImage(Emit(provider)));
+        var generated = Compile(consumer);
+        Assert.That(generated.GetTypeByMetadataName("Consumer.Model")!.AllInterfaces.Select(contract => contract.ToDisplayString()),
+            Does.Contain("Laveyana.Maui.UI.State.Entities.IUiEntity<string>"));
+        Assert.That(Emit(generated), Is.Not.Empty);
+    }
+
     [TestCase("[ObservableObject] public class M { }", "LUI001")]
     [TestCase("[ObservableObject] public partial record M;", "LUI001")]
     [TestCase("public partial class M { [Observable] public partial int Value { get; set; } }", "LUI002")]
@@ -86,6 +108,7 @@ public sealed class ObservableGeneratorTests
     [TestCase("[ObservableObject, Entity] public partial class M { [EntityKey] public int Id { get; set; } }", "LUI009")]
     [TestCase("[ObservableObject, Entity] public partial class M { [EntityKey, Transient] public int Id => 1; }", "LUI009")]
     [TestCase("[ObservableObject, Entity] public partial class M { [EntityKey] public int Id => 1; [EntityKey] public int Second => 2; }", "LUI009")]
+    [TestCase("[ObservableObject, Entity] public partial class M : Laveyana.Maui.UI.State.Entities.IUiEntity<int> { [EntityKey] public int Id => 1; public int EntityKey => Id; }", "LUI009")]
     public void InvalidDeclarationsProduceLocatedGeneratorDiagnostics(string source, string diagnosticId)
     {
         var input = CompilationOf("Invalid", Tree(source, "Invalid.cs"));

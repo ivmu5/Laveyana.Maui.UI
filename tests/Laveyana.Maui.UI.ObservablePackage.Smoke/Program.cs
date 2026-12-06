@@ -1,5 +1,6 @@
 using Laveyana.Maui.UI.State;
 using Laveyana.Maui.UI.State.Collections;
+using Laveyana.Maui.UI.State.Entities;
 
 var model = new Mixer();
 IObservableState state = model;
@@ -32,7 +33,13 @@ var duplicate = playing.GetEntry(1).Id;
 model.Queue.Move(2, 0);
 Require(playing.SequenceEqual([1, 1, 2]) && playing.IndexOfEntry(duplicate) == 0,
     "The generated collection did not retain the moved occurrence.");
-Console.WriteLine("The packaged generator produced a working observable hierarchy and collection.");
+await using var entities = new EntityStore<int, PlaybackTrack>(new() { StrongCapacity = 0 },
+    static (id, _) => ValueTask.FromResult<PlaybackTrack?>(new PlaybackTrack { TrackId = id }));
+var loaded = await entities.GetAsync(7);
+using var lease = await entities.AcquireAsync(7);
+Require(loaded is not null && ReferenceEquals(loaded, lease?.Entity) && entities.StrongCount == 1,
+    "The generated key did not resolve to the canonical leased entity.");
+Console.WriteLine("The packaged generator produced a working observable hierarchy, collection, and entity.");
 
 static void Require(bool condition, string message)
 {
@@ -61,4 +68,10 @@ internal sealed partial class Mixer : MixerBase
     public partial int Total { get; }
 
     private int ComputeTotal() => Level + Trim;
+}
+
+[ObservableObject, Entity]
+internal sealed partial class PlaybackTrack
+{
+    [EntityKey] public int TrackId { get; init; }
 }
