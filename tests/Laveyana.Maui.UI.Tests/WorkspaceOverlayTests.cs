@@ -322,6 +322,40 @@ public sealed class WorkspaceOverlayTests
         host.Dispose();
     }
 
+    [Test]
+    public void OpeningFailureRestoresPriorModalAndDoesNotOwnContentDisposal()
+    {
+        var root = new Grid();
+        var router = new UiInputRouter(new ImmediateDispatcher());
+        bool modal = false, fail = false;
+        var host = new UiOverlayHost(root, router.Owner, router, value => modal = value, _ => false,
+            (_, shown) => { if (shown && fail) throw new InvalidOperationException("opening failed"); });
+        root.Children.Add(host.OverlayLayer);
+        root.Children.Add(host.ModalLayer);
+        var parent = host.Show(new Button(), new() { IsModal = true });
+        var frame = host.ModalLayer.Children.OfType<Grid>().Single();
+        var borrowed = new BorrowedOverlayView();
+        fail = true;
+        Assert.Throws<InvalidOperationException>(() => host.Show(borrowed, new() { DismissOnOutsideTap = true }));
+        Assert.That(host.OpenCount, Is.EqualTo(1));
+        Assert.That(host.IsFaulted, Is.False);
+        Assert.That(host.LastError?.Code, Is.EqualTo("overlay.show"));
+        Assert.That(parent.Completion.IsCompleted, Is.False);
+        Assert.That(host.ModalLayer.Children.OfType<Grid>().Single(), Is.SameAs(frame));
+        Assert.That(frame.IsEnabled, Is.True);
+        Assert.That(modal, Is.True);
+        Assert.That(borrowed.Parent, Is.Null);
+        Assert.That(borrowed.Disposals, Is.Zero);
+        host.Dispose();
+        Assert.That(modal, Is.False);
+    }
+
+    private sealed class BorrowedOverlayView : ContentView, IDisposable
+    {
+        internal int Disposals;
+        public void Dispose() => Disposals++;
+    }
+
     private sealed class FailingDispatcher : IUiDispatcher
     {
         internal bool Fail;

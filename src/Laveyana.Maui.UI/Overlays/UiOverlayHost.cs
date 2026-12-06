@@ -127,7 +127,7 @@ public sealed class UiOverlayHost
             button.LineBreakMode = LineBreakMode.WordWrap;
             button.Clicked += (_, _) =>
             {
-                if (session?.Close(UiOverlayCloseReason.Action) != true || session.CloseError is not null) return;
+                if (session is not { } current || !current.Close(UiOverlayCloseReason.Action) || current.CloseError is not null) return;
                 try { action.Invoke(); }
                 catch (Exception failure) { Record("overlay.action", failure); }
             };
@@ -186,13 +186,14 @@ public sealed class UiOverlayHost
     private ValueTask<UiInputOutcome> Route(UiInputRequest input, bool modal)
     {
         if (_disposed) return ValueTask.FromResult(default(UiInputOutcome));
+        if (_changing) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
         if (_faulted) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Failed,
             LastError ?? new("overlay.faulted", "The overlay host requires recreation.")));
         if (Top is not { } top || (top.Plane == ModalLayer) != modal ||
             !modal && !OverlayLayer.IsEnabled) return ValueTask.FromResult(default(UiInputOutcome));
         if (input.Action is not (UiInputAction.Back or UiInputAction.Cancel))
             return ValueTask.FromResult(modal ? new UiInputOutcome(UiInputStatus.Cancelled) : default);
-        if (!top.Options.DismissOnBack || _changing) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
+        if (!top.Options.DismissOnBack) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
         var failure = CloseFrom(_entries.Count - 1, UiOverlayCloseReason.Back, restoreFocus: true);
         return ValueTask.FromResult(failure is null ? new UiInputOutcome(UiInputStatus.Handled)
             : new UiInputOutcome(UiInputStatus.Failed, LastError));
@@ -217,6 +218,7 @@ public sealed class UiOverlayHost
                     entry.Blocker?.Parent is not null)
                 {
                     _faulted = true;
+                    failures.Add(new InvalidOperationException("A dismissed overlay still has attached visual elements."));
                     _residual.Add(entry);
                 }
             }

@@ -41,7 +41,7 @@ internal sealed class WorkspaceApplier
     {
         if (active == _hostedModal && !_modalInputFault) return;
         _hostedModal = active;
-        try { ApplyLayerInput(_active.Values); _modalInputFault = false; }
+        try { ApplyLayerInput(_active.Values, isolate: true); _modalInputFault = false; }
         catch { _modalInputFault = true; throw; }
     }
 
@@ -284,27 +284,41 @@ internal sealed class WorkspaceApplier
         catch (Exception failure) { failures.Add(failure); }
     }
 
-    private void ApplyLayerInput(IEnumerable<Destination> placements)
+    private void ApplyLayerInput(IEnumerable<Destination> placements, bool isolate = false)
     {
         var occupied = placements.Where(static item => item.Placement.Presentation != UiWorkspacePresentation.Hidden &&
             item.Item.View.IsVisible).Select(static item => item.Placement.Layer).ToHashSet();
         bool modal = occupied.Contains(UiWorkspaceLayer.Modal);
-        var failures = new List<Exception>();
+        List<Exception>? failures = isolate ? [] : null;
         foreach (var (layer, grid) in _layers)
         {
             bool lower = _hostedModal || modal && layer != UiWorkspaceLayer.Modal;
             bool blocked = lower || layer is UiWorkspaceLayer.Background or UiWorkspaceLayer.Underlay;
-            Attempt(failures, () => grid.CascadeInputTransparent = blocked);
-            Attempt(failures, () => grid.InputTransparent = blocked || !occupied.Contains(layer) || layer == UiWorkspaceLayer.Overlay);
-            Attempt(failures, () => grid.IsEnabled = !lower);
+            bool transparent = blocked || !occupied.Contains(layer) || layer == UiWorkspaceLayer.Overlay;
+            if (failures is null)
+            {
+                grid.CascadeInputTransparent = blocked;
+                grid.InputTransparent = transparent;
+                grid.IsEnabled = !lower;
+            }
+            else
+            {
+                Attempt(failures, () => grid.CascadeInputTransparent = blocked);
+                Attempt(failures, () => grid.InputTransparent = transparent);
+                Attempt(failures, () => grid.IsEnabled = !lower);
+            }
         }
         foreach (var surface in _floatingBelowModal)
         {
-            Attempt(failures, () => surface.InputTransparent = true);
-            Attempt(failures, () => surface.CascadeInputTransparent = modal || _hostedModal);
-            Attempt(failures, () => surface.IsEnabled = !(modal || _hostedModal));
+            if (failures is null) ApplySurfaceInput(surface, modal || _hostedModal);
+            else
+            {
+                Attempt(failures, () => surface.InputTransparent = true);
+                Attempt(failures, () => surface.CascadeInputTransparent = modal || _hostedModal);
+                Attempt(failures, () => surface.IsEnabled = !(modal || _hostedModal));
+            }
         }
-        if (failures.Count != 0) throw new AggregateException(failures).Flatten();
+        if (failures is { Count: > 0 }) throw new AggregateException(failures).Flatten();
     }
 
     private static bool IsPlanModal(IEnumerable<Destination> placements) =>

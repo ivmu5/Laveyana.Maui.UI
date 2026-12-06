@@ -39,5 +39,5 @@ must not synchronously re-enter the visual tree or block the window owner.
 
 The portable suite checks nested teardown with injected animation failure,
 Back failure and active modal restoration, faulted modal state, menu action
-failure, and dispatcher retry. Physical focus, keyboard and native pointer
+failure, opening rollback with borrowed content, and dispatcher retry. Physical focus, keyboard and native pointer
 acceptance remains to be verified on Windows/Android.
