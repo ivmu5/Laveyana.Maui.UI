@@ -163,20 +163,26 @@ public sealed class UiPageContext
         {
             _creating = PagePart.View;
             var presentation = _definition.CreateView(this);
+            var options = presentation?.Options;
+            // Claim all returned, unattached views before validation can reject one of them.
+            if (_definition.OwnsView)
+            {
+                OwnCandidate(presentation?.View);
+                if (options is not null)
+                    foreach (var section in options.Sections.Values) OwnCandidate(section);
+            }
             if (presentation?.View is not { } view) throw new InvalidOperationException("The page view factory returned no view.");
             if (view.Parent is not null) throw new InvalidOperationException("A new page view must be unattached.");
             if (ReferenceEquals(view, State) || ReferenceEquals(view, ViewModel))
                 throw new InvalidOperationException("The view needs an independent instance.");
-            Presentation = presentation with { Options = presentation.Options?.Copy() };
-            if (_definition.OwnsView) AddOwned(view);
-            if (Presentation.Options is { } page)
-                foreach (var section in page.Sections.Values)
+            if (options is not null)
+                foreach (var section in options.Sections.Values)
                 {
                     if (ReferenceEquals(section, view) || ReferenceEquals(section, State) || ReferenceEquals(section, ViewModel))
                         throw new InvalidOperationException("Page sections need independent instances.");
                     if (section.Parent is not null) throw new InvalidOperationException("A new page section must be unattached.");
-                    if (_definition.OwnsView) AddOwned(section);
                 }
+            Presentation = presentation with { Options = options?.Copy() };
             _initialized |= PagePart.View;
         }
 
@@ -187,6 +193,12 @@ public sealed class UiPageContext
             if (current.Options is { } page)
                 foreach (var section in page.Sections.Values) section.BindingContext = ViewModel;
         }
+    }
+
+    private void OwnCandidate(View? candidate)
+    {
+        if (candidate is { Parent: null } && !ReferenceEquals(candidate, State) && !ReferenceEquals(candidate, ViewModel))
+            AddOwned(candidate);
     }
 
     internal void AbortPreparation(PagePart initialized, List<object> release)

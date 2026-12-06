@@ -619,7 +619,9 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
 
     private void Release(Entry entry)
     {
-        long sample = _clock.GetTimestamp();
+        long sample;
+        try { sample = _clock.GetTimestamp(); }
+        catch (Exception) { sample = long.MinValue; } // ObserveTime keeps the last successful sample.
         lock (_gate)
         {
             if (_disposed) return;

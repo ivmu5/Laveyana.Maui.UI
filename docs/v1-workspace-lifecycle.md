@@ -6,6 +6,9 @@ including replacement views for standard Navigation and Actions slots or additio
 typed custom slots. The lifecycle presenter owns the sections with the main view
 (same View retention and OwnsView policy). The simple navigation presenter disposes
 detached sections with its presentation. Direct SetPage callers retain ownership.
+If the lifecycle presenter rejects a returned presentation, it releases all
+unattached views it owns, including sections after the invalid one. A view
+already attached elsewhere stays with its original owner.
 
 ```csharp
 var toolbar = new UiWorkspaceSlot<Grid>("library.toolbar");

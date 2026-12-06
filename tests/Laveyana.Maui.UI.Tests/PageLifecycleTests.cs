@@ -336,6 +336,45 @@ public sealed class PageLifecycleTests
         Assert.That(resources.Select(item => item.Disposals), Is.EqualTo(new[] { 1, 1, 1, 0, 0, 0 }));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RejectedPresentationReleasesAllOwnedUnattachedViews(bool mainAlreadyAttached)
+    {
+        var borrowed = new PageView();
+        var externalParent = new Grid();
+        var main = mainAlreadyAttached ? borrowed : new PageView();
+        var firstSection = new PageView();
+        var lastSection = new PageView();
+        var valid = new UiPageDefinition(_ => new(new PageView()));
+        var invalid = new UiPageDefinition(_ =>
+        {
+            var options = new UiWorkspacePageOptions()
+                .Section(new UiWorkspaceSlot<View>("first"), firstSection)
+                .Section(new UiWorkspaceSlot<View>("borrowed"), borrowed)
+                .Section(new UiWorkspaceSlot<View>("last"), lastSection);
+            // Change the parent after section registration but before the presenter receives it.
+            externalParent.Children.Add(borrowed);
+            return new(main, options);
+        });
+        await using var host = new Host(address => address.Get(Page) == 1 ? valid : invalid);
+        await Open(host, 1);
+        var before = host.Navigation.Snapshot;
+        var view = host.View;
+
+        var failed = await host.Navigation.NavigateAsync(Page.At(2));
+
+        Assert.That(failed.Status, Is.EqualTo(UiNavigationStatus.Failed));
+        Assert.That(failed.Error?.Message, Is.EqualTo(mainAlreadyAttached
+            ? "A new page view must be unattached." : "A new page section must be unattached."));
+        Assert.That(host.Navigation.Snapshot, Is.SameAs(before));
+        Assert.That(host.View, Is.SameAs(view));
+        Assert.That(firstSection.Disposals, Is.EqualTo(1));
+        Assert.That(lastSection.Disposals, Is.EqualTo(1));
+        Assert.That(borrowed.Parent, Is.SameAs(externalParent));
+        Assert.That(borrowed.Disposals, Is.Zero);
+        if (!mainAlreadyAttached) Assert.That(main.Disposals, Is.EqualTo(1));
+    }
+
     [Test]
     public async Task PageSectionsFollowViewRetentionAndTheirOwnVisibility()
     {
