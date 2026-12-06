@@ -1,6 +1,7 @@
 using Laveyana.Maui.UI.State;
 using Laveyana.Maui.UI.State.Collections;
 using Laveyana.Maui.UI.State.Entities;
+using Laveyana.Maui.UI.State.Transactions;
 
 var model = new Mixer();
 IObservableState state = model;
@@ -39,7 +40,16 @@ var loaded = await entities.GetAsync(7);
 using var lease = await entities.AcquireAsync(7);
 Require(loaded is not null && ReferenceEquals(loaded, lease?.Entity) && entities.StrongCount == 1,
     "The generated key did not resolve to the canonical leased entity.");
-Console.WriteLine("The packaged generator produced a working observable hierarchy, collection, and entity.");
+var transactionScope = new UiRamContext();
+var member = new Mixer();
+using var transaction = transactionScope.BeginTransaction();
+var receipt = transaction.Set(member, MixerBase.ObservableKeys.Level, 8)
+    .Edit(member.Queue, draft => draft.Add(3))
+    .Validate(() => member.Total == 10 && member.Queue.Count == 1, "The candidate is incomplete.")
+    .Commit();
+Require(receipt.TryGetValue(out var commit) && commit.Revision == 1 && member.Queue[0] == 3,
+    "The generated writable key did not participate in an atomic transaction.");
+Console.WriteLine("The packaged generator produced a working observable hierarchy, collection, entity, and transaction.");
 
 static void Require(bool condition, string message)
 {

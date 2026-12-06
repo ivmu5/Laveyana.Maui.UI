@@ -9,6 +9,7 @@ internal static class ObservableEmitter
     private const string Key = "global::Laveyana.Maui.UI.Core.UiKey";
     private const string Runtime = State + "Generated.GeneratedObservableState";
     private const string StateInterface = State + "IObservableState";
+    private const string GeneratedModel = State + "Generated.IGeneratedObservableModel";
     private const string Publisher = State + "IObservablePropertyChangedPublisher";
     private const string EntityInterface = State + "Entities.IUiEntity";
     private const string ChangedHandler = "global::System.ComponentModel.PropertyChangedEventHandler";
@@ -21,7 +22,7 @@ internal static class ObservableEmitter
         if (model.Namespace.Length > 0) source.Line($"namespace {model.Namespace};");
         foreach (var container in model.Containers.Items) source.Open(container);
         var interfaces = new List<string>();
-        if (!model.HasGeneratedBase) interfaces.Add(StateInterface);
+        if (!model.HasGeneratedBase) interfaces.Add(GeneratedModel);
         if (model.EntityKey is { } key) interfaces.Add($"{EntityInterface}<{key.TypeName}>");
         source.Open(model.Declaration + (interfaces.Count == 0 ? string.Empty : " : " + string.Join(", ", interfaces)));
 
@@ -103,6 +104,7 @@ internal static class ObservableEmitter
         }
 
         source.Line($"long {StateInterface}.Revision => __LaveyanaState.Revision;");
+        source.Line($"{Runtime} {GeneratedModel}.GeneratedState => __LaveyanaState;");
         source.Line($"{State}UiStateSnapshot {StateInterface}.CaptureSnapshot() => __LaveyanaState.CaptureSnapshot();");
         source.Line($"global::System.IDisposable {StateInterface}.BeginUpdate() => __LaveyanaState.BeginUpdate();");
         source.Line($"{State}IUiStateSubscription {StateInterface}.Subscribe(global::System.Action<{State}UiStateChangeSet> observer, int pendingCapacity) =>");
@@ -135,7 +137,12 @@ internal static class ObservableEmitter
         foreach (var property in model.RegistrationOrder.Items)
         {
             if (property.IsSource)
-                source.Line($"registration.Source(ObservableKeys.@{property.Name}, this.@{property.Name});");
+            {
+                string writer = property.Setter!.EndsWith("set", StringComparison.Ordinal)
+                    ? $", static (__LaveyanaOwner, __LaveyanaValue) => (({model.TypeName})__LaveyanaOwner).@{property.Name} = __LaveyanaValue"
+                    : string.Empty;
+                source.Line($"registration.Source(ObservableKeys.@{property.Name}, this.@{property.Name}{writer});");
+            }
             else
             {
                 var dependencies = string.Concat(property.Dependencies.Items.Select(dependency => ", " + Literal(dependency.Name)));

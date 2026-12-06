@@ -335,6 +335,26 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 `Register` treats new entities as dirty by default. Call `MarkDirty` when editing the canonical instance, then use its dirty ticket with `MarkSaved` after the save succeeds. A newer ticket protects later edits from an older acknowledgement.
 
+### RAM transactions and persistence
+
+Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.
+
+```csharp
+using Laveyana.Maui.UI.State.Transactions;
+
+using var edit = context.BeginTransaction();
+var result = edit.Set(track, TrackState.ObservableKeys.Title, "New title")
+    .Edit(queue, draft => draft.Move(1, 0))
+    .Validate(() => queue.Count > 0, "The queue must have at least one entry.")
+    .Commit();
+```
+
+Observers can capture all committed states together with `context.Capture(() => (left.CaptureSnapshot(), right.CaptureSnapshot()))`. Use the returned immutable snapshots for background work. Validation reads candidate getters and collection items on the owner. Revision conflicts, failed validation, and failed preparation roll back the group. `BeginUpdate()` continues to batch ordinary updates. A committed transaction reports observer failures in its receipt.
+
+`IUiEntityPersistenceProvider<TKey, TSnapshot>` defines load, save, and delete. Send immutable snapshots with their revision and the entity's current dirty ticket to `UiQueuedEntitySaver`. Schedule `FlushAsync` through the application's save policy or Job System. The bounded queue coalesces keys and uses `IsFlushDue` to signal the configured threshold. Only confirmed tickets are cleared. Provider rejections, cancellation, and omitted acknowledgements leave work pending. `Saved` runs after acknowledgement and indicates whether it matched the current dirty ticket.
+
+`IUiEntitySynchronizationTransport<TKey, TSnapshot>` defines exchange with a remote source. Applications supply their own storage and transport implementations.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
