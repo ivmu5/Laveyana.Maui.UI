@@ -67,6 +67,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private readonly WorkspaceApplier _layout = new();
     private readonly Lazy<Task> _shutdown;
     private string? _titleBeforeOverride;
+    private UiError? _titleFault;
     private UiWorkspacePageOptions? _pageOptions;
     private UiWorkspaceViewport? _viewport;
     private UiOverlayHost? _overlays;
@@ -100,6 +101,9 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     /// <summary>Gets the last automatic layout or window shutdown error, when present.</summary>
     public UiError? LastError { get; private set; }
+
+    /// <summary>Occurs after a successful layout commit, on the window dispatcher.</summary>
+    public event EventHandler<UiWorkspaceLayoutPlan>? LayoutChanged;
 
     /// <summary>Applies a theme to this workspace, including its menus and notifications.</summary>
     public UiThemeManager UseTheme(UiThemeSettings? settings = null)
@@ -204,7 +208,16 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     {
         VerifyAccess();
         ArgumentNullException.ThrowIfNull(slot);
+        if (_pageOptions?.TryGetSection(slot, out var supplied) == true) return (TView)supplied!;
         return _layout.Find(slot);
+    }
+
+    /// <summary>Gets whether a slot is presented and visible in the last applied layout.</summary>
+    public bool IsSectionVisible(UiWorkspaceSlot slot)
+    {
+        VerifyAccess();
+        ArgumentNullException.ThrowIfNull(slot);
+        return CurrentLayout is null || _layout.IsVisible(slot);
     }
 
     /// <summary>Applies a new measured client area using the current page options.</summary>
@@ -228,17 +241,18 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         }
 
         _rendering = true;
-        string? title = Context.Window.Title;
+        LastError = null;
         try
         {
-            _definition.Resolve(new UiWorkspaceViewport(1, 1, default, default), copy);
-            ChangeTitle(copy, title);
+            _definition.ValidatePage(copy);
+            var previous = _pageOptions;
             _pageOptions = copy;
+            ApplyTitle(previous, copy);
             return UiResult<UiWorkspaceLayoutPlan?>.Success(null);
         }
         catch (Exception failure)
         {
-            return UiResult<UiWorkspaceLayoutPlan?>.Failure(Error("workspace.page", RollbackTitle(title, failure)));
+            return UiResult<UiWorkspaceLayoutPlan?>.Failure(Error("workspace.page", failure));
         }
         finally { EndRender(); }
     }
@@ -263,48 +277,82 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     {
         if (_rendering) return UiResult<UiWorkspaceLayoutPlan>.Failure(new UiError("workspace.busy", "The workspace is applying a layout."));
         _rendering = true;
-        _overlays?.SuspendPlacement(true);
-        string? title = Context.Window.Title;
+        LastError = null;
         try
         {
+            _overlays?.SuspendPlacement(true);
             var plan = _definition.Resolve(viewport, options);
-            _layout.Apply(plan.Plan, slot => _definition.CreateView(slot, Context), () => ChangeTitle(options, title),
-                _animations is null ? null : SetAppearance);
+            var previous = _pageOptions;
+            _layout.Apply(plan.Plan, slot => _definition.CreateView(slot, Context), static () => { },
+                _animations is null ? null : SetAppearance, options?.Sections, ReportPostCommit);
             CurrentLayout = plan;
             _viewport = viewport;
             _pageOptions = options;
-            _notifications?.SetCompactRailInset(plan.Plan.CompactRailInset);
+            // Native title changes and presentation callbacks are not part of the layout transaction.
+            ApplyTitle(previous, options);
+            // Presentation callbacks cannot change the outcome of an already committed layout.
+            try { _notifications?.SetCompactRailInset(plan.Plan.CompactRailInset); }
+            catch (Exception failure) { ReportPostCommit(failure); }
+            if (LayoutChanged is { } handlers)
+                foreach (EventHandler<UiWorkspaceLayoutPlan> handler in handlers.GetInvocationList())
+                    try { handler(this, plan); }
+                    catch (Exception failure) { ReportPostCommit(failure); }
             return UiResult<UiWorkspaceLayoutPlan>.Success(plan);
         }
         catch (Exception failure)
         {
-            return UiResult<UiWorkspaceLayoutPlan>.Failure(Error("workspace.layout", RollbackTitle(title, failure)));
+            return UiResult<UiWorkspaceLayoutPlan>.Failure(Error("workspace.layout", failure));
         }
         finally
         {
+            try { _overlays?.SuspendPlacement(false); }
+            catch (Exception failure) { ReportPostCommit(failure); }
             EndRender();
-            _overlays?.SuspendPlacement(false);
         }
     }
 
-    private void ChangeTitle(UiWorkspacePageOptions? page, string? currentTitle)
+    private void ReportPostCommit(Exception failure) => LastError = Error("workspace.presentation", failure);
+
+    private void ApplyTitle(UiWorkspacePageOptions? previous, UiWorkspacePageOptions? next)
     {
-        if (page?.Title is null && _pageOptions?.Title is null) return;
-        string? previous = _pageOptions?.Title is null ? currentTitle : _titleBeforeOverride;
-        RestoreTitle(page?.Title ?? previous);
-        _titleBeforeOverride = previous;
+        if (previous?.Title is null && next?.Title is null)
+        {
+            if (_titleFault is not null) LastError = _titleFault;
+            return;
+        }
+
+        // MAUI's BindableObject invokes external callbacks synchronously. An exception can
+        // leave its private setter state poisoned. Never rely on writing the old value back
+        // as part of a layout rollback, or repeatedly queue writes to a broken property.
+        try
+        {
+            if (previous?.Title is null) _titleBeforeOverride = Context.Window.Title;
+            TrySetTitle(next?.Title ?? _titleBeforeOverride);
+        }
+        catch (Exception failure) { RecordTitleFault(failure); }
     }
 
-    private void RestoreTitle(string? title)
+    private void TrySetTitle(string? title)
     {
-        if (Context.Window.Title != title) Context.Window.Title = title;
+        if (_titleFault is not null)
+        {
+            LastError = _titleFault;
+            return;
+        }
+
+        try
+        {
+            if (Context.Window.Title != title) Context.Window.Title = title;
+            if (Context.Window.Title != title)
+                throw new InvalidOperationException("The native window did not accept the requested title.");
+        }
+        catch (Exception failure) { RecordTitleFault(failure); }
     }
 
-    private Exception RollbackTitle(string? title, Exception failure)
+    private void RecordTitleFault(Exception failure)
     {
-        try { RestoreTitle(title); }
-        catch (Exception rollback) { return new AggregateException("Applying and restoring the window title both failed.", failure, rollback); }
-        return failure;
+        _titleFault = Error("workspace.title", failure);
+        LastError = _titleFault;
     }
 
     private void VerifyAccess()
@@ -319,7 +367,8 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         try
         {
             var device = DeviceInfo.Current;
-            LastError = Resize(new(Root.Width, Root.Height, device.Platform, device.Idiom)).Error;
+            var result = Resize(new(Root.Width, Root.Height, device.Platform, device.Idiom));
+            if (result.Error is { } error) LastError = error;
         }
         catch (Exception failure) { LastError = Error("workspace.resize", failure); }
     }
@@ -345,7 +394,9 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private void EndRender()
     {
         _rendering = false;
-        _renderEnded?.TrySetResult();
+        var ended = _renderEnded;
+        _renderEnded = null;
+        ended?.TrySetResult();
     }
 
     private void Detach()
@@ -385,7 +436,9 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         _layout.Clear();
         if (ReferenceEquals(_page.Content, Root)) _page.Content = null;
         CurrentLayout = null;
-        if (_pageOptions?.Title is not null) RestoreTitle(_titleBeforeOverride);
+        LayoutChanged = null;
+        if (_pageOptions?.Title is not null) TrySetTitle(_titleBeforeOverride);
+        _pageOptions = null;
     }
 
     private static UiError Error(string code, Exception failure) =>

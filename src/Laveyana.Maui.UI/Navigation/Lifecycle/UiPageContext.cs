@@ -1,5 +1,6 @@
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.State;
+using Laveyana.Maui.UI.Windowing;
 
 namespace Laveyana.Maui.UI.Navigation;
 
@@ -21,6 +22,9 @@ public sealed class UiPageDefinition
 
     /// <summary>Gets the retention of each page component.</summary>
     public UiPageRetentionPolicy Retention { get; init; } = new();
+
+    /// <summary>Gets explicit captured component dependencies. Releasing a dependency also releases its dependents.</summary>
+    public UiPageComponentDependencies Dependencies { get; init; }
 
     /// <summary>Gets whether the page owns state disposal. Set false for DI-owned state.</summary>
     public bool OwnsState { get; init; } = true;
@@ -51,17 +55,21 @@ public sealed class UiPageContext
     private readonly IUiDispatcher _owner;
     private readonly UiPageDefinition _definition;
     private readonly Action<Exception> _onError;
+    private readonly Func<UiWorkspaceSlot, bool> _isSectionVisible;
+    private bool _renderAvailable;
     private readonly List<Owned> _owned = [];
     private PagePart _creating;
     private PagePart _initialized;
 
-    internal UiPageContext(UiNavigationEntry entry, UiScope scope, UiPageDefinition definition, IUiDispatcher owner, Action<Exception> onError)
+    internal UiPageContext(UiNavigationEntry entry, UiScope scope, UiPageDefinition definition, IUiDispatcher owner, Action<Exception> onError,
+        Func<UiWorkspaceSlot, bool> isSectionVisible)
     {
         Entry = entry;
         Scope = scope;
         _definition = definition;
         _owner = owner;
         _onError = onError;
+        _isSectionVisible = isSectionVisible;
     }
 
     /// <summary>Gets the entry presented by this page context.</summary>
@@ -103,11 +111,24 @@ public sealed class UiPageContext
     }
 
     /// <summary>Controls and disposes a visual activity with the current component or page.</summary>
-    public void TrackVisual(IUiPageVisualActivity activity)
+    public void TrackVisual(IUiPageVisualActivity activity) => TrackVisual(UiWorkspaceSlots.Content, activity);
+
+    /// <summary>Controls visual work according to the active page, window and specified section.</summary>
+    public void TrackVisual(UiWorkspaceSlot slot, IUiPageVisualActivity activity)
     {
+        ArgumentNullException.ThrowIfNull(slot);
         ArgumentNullException.ThrowIfNull(activity);
         Own(activity);
-        AlignActivity(activity, IsRendering);
+        var owned = _owned.First(item => ReferenceEquals(item.Resource, activity));
+        owned.Slot = slot;
+        AlignActivity(owned);
+    }
+
+    /// <summary>Tracks a state subscription with a particular section's visibility.</summary>
+    public void TrackVisual(UiWorkspaceSlot slot, IUiStateSubscription subscription)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        TrackVisual(slot, new VisualSubscription(subscription));
     }
 
     /// <summary>Suspends and resumes an observable subscription with page visibility.</summary>
@@ -146,14 +167,26 @@ public sealed class UiPageContext
             if (view.Parent is not null) throw new InvalidOperationException("A new page view must be unattached.");
             if (ReferenceEquals(view, State) || ReferenceEquals(view, ViewModel))
                 throw new InvalidOperationException("The view needs an independent instance.");
-            Presentation = presentation;
+            Presentation = presentation with { Options = presentation.Options?.Copy() };
             if (_definition.OwnsView) AddOwned(view);
+            if (Presentation.Options is { } page)
+                foreach (var section in page.Sections.Values)
+                {
+                    if (ReferenceEquals(section, view) || ReferenceEquals(section, State) || ReferenceEquals(section, ViewModel))
+                        throw new InvalidOperationException("Page sections need independent instances.");
+                    if (section.Parent is not null) throw new InvalidOperationException("A new page section must be unattached.");
+                    if (_definition.OwnsView) AddOwned(section);
+                }
             _initialized |= PagePart.View;
         }
 
         _creating = PagePart.Page;
         if (_definition.BindsViewModel && _definition.CreateViewModel is not null && Presentation is { } current)
+        {
             current.View.BindingContext = ViewModel;
+            if (current.Options is { } page)
+                foreach (var section in page.Sections.Values) section.BindingContext = ViewModel;
+        }
     }
 
     internal void AbortPreparation(PagePart initialized, List<object> release)
@@ -187,20 +220,29 @@ public sealed class UiPageContext
 
     internal void UpdateVisibility(bool visible)
     {
-        bool render = Lifecycle == UiPageLifecycleState.Active && visible;
-        if (IsRendering == render) return;
-        IsRendering = render;
-        var activities = _owned.Select(static item => item.Resource).OfType<IUiPageVisualActivity>().ToArray();
-        foreach (var activity in activities) AlignActivity(activity, render);
+        _renderAvailable = Lifecycle == UiPageLifecycleState.Active && visible;
+        IsRendering = _renderAvailable && _isSectionVisible(UiWorkspaceSlots.Content);
+        foreach (var item in _owned.ToArray())
+            if (item.Resource is IUiPageVisualActivity) AlignActivity(item);
     }
 
     internal void Drop(PagePart parts, List<object> release)
     {
-        if ((parts & (PagePart.ViewModel | PagePart.View)) != 0 && _definition.BindsViewModel && _definition.CreateViewModel is not null &&
-            Presentation is { } current && ReferenceEquals(current.View.BindingContext, ViewModel))
+        var dependencies = _definition.Dependencies;
+        if ((parts & PagePart.State) != 0)
         {
-            try { current.View.BindingContext = null; }
-            catch (Exception failure) { _onError(failure); }
+            if (dependencies.HasFlag(UiPageComponentDependencies.ViewModelUsesState)) parts |= PagePart.ViewModel;
+            if (dependencies.HasFlag(UiPageComponentDependencies.ViewUsesState)) parts |= PagePart.View;
+        }
+        if ((parts & PagePart.ViewModel) != 0 && dependencies.HasFlag(UiPageComponentDependencies.ViewUsesViewModel))
+            parts |= PagePart.View;
+
+        if ((parts & (PagePart.ViewModel | PagePart.View)) != 0 && _definition.BindsViewModel &&
+            _definition.CreateViewModel is not null && Presentation is { } current)
+        {
+            ClearBinding(current.View);
+            if (current.Options is { } page)
+                foreach (var section in page.Sections.Values) ClearBinding(section);
         }
         if ((parts & PagePart.View) != 0) Presentation = null;
         if ((parts & PagePart.ViewModel) != 0) ViewModel = null;
@@ -240,17 +282,31 @@ public sealed class UiPageContext
         _owned.Add(new(_creating, resource));
     }
 
-    private void AlignActivity(IUiPageVisualActivity activity, bool render)
+    private void ClearBinding(View view)
     {
+        try { if (ReferenceEquals(view.BindingContext, ViewModel)) view.BindingContext = null; }
+        catch (Exception failure) { _onError(failure); }
+    }
+
+    private void AlignActivity(Owned owned)
+    {
+        if (owned.Resource is not IUiPageVisualActivity activity) return;
+        bool render = _renderAvailable && _isSectionVisible(owned.Slot ?? UiWorkspaceSlots.Content);
+        if (owned.Rendering == render) return;
         try
         {
             if (render) activity.Resume();
             else activity.Suspend();
+            owned.Rendering = render;
         }
         catch (Exception failure) { _onError(failure); }
     }
 
-    private sealed record Owned(PagePart Part, object Resource);
+    private sealed record Owned(PagePart Part, object Resource)
+    {
+        internal UiWorkspaceSlot? Slot;
+        internal bool? Rendering;
+    }
 
     private sealed class VisualSubscription(IUiStateSubscription subscription) : IUiPageVisualActivity
     {

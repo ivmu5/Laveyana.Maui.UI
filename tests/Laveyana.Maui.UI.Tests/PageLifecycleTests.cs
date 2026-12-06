@@ -336,6 +336,73 @@ public sealed class PageLifecycleTests
         Assert.That(resources.Select(item => item.Disposals), Is.EqualTo(new[] { 1, 1, 1, 0, 0, 0 }));
     }
 
+    [Test]
+    public async Task PageSectionsFollowViewRetentionAndTheirOwnVisibility()
+    {
+        var section = new UiWorkspaceSlot<View>("page.actions");
+        var created = new List<PageView>();
+        var activities = new List<VisualActivity>();
+        var definition = new UiPageDefinition(context =>
+        {
+            var view = new PageView();
+            var actions = new PageView();
+            var activity = new VisualActivity();
+            created.Add(actions);
+            activities.Add(activity);
+            context.TrackVisual(section, activity);
+            return new(view, new UiWorkspacePageOptions().Section(section, actions)
+                .ConfigureLayout(layout => layout.Place(new(section, Layer: UiWorkspaceLayer.Overlay,
+                    Presentation: layout.Viewport.Orientation == UiWorkspaceOrientation.Portrait
+                        ? UiWorkspacePresentation.Collapsed : UiWorkspacePresentation.Overlay))));
+        }) { Retention = new() { View = UiPageRetention.KeepInHistory } };
+        await using var host = new Host(_ => definition);
+        await Open(host, 1);
+        Assert.That(host.Workspace.FindView(section), Is.SameAs(created[0]));
+        Assert.That(activities[0].Running, Is.True);
+        host.Resize(500, 900);
+        Assert.That(activities[0].Running, Is.False);
+        Assert.That(host.Active.IsRendering, Is.True);
+        Assert.That(created[0].Parent, Is.Null);
+        host.Resize(900, 600);
+        Assert.That(activities[0].Running, Is.True);
+        Assert.That(host.Workspace.FindView(section), Is.SameAs(created[0]));
+        await Open(host, 2);
+        Assert.That(created[0].Parent, Is.Null);
+        Assert.That(created[0].Disposals, Is.Zero);
+        Assert.That(activities[0].Running, Is.False);
+        Applied(await host.Navigation.BackAsync());
+        Assert.That(host.Workspace.FindView(section), Is.SameAs(created[0]));
+        Assert.That(activities[0].Running, Is.True);
+        await host.Navigation.DisposeAsync();
+        Assert.That(created.Select(view => view.Disposals), Is.All.EqualTo(1));
+        Assert.That(activities.Select(activity => activity.Disposals), Is.All.EqualTo(1));
+    }
+
+    [Test]
+    public async Task CapturedDependenciesInvalidateRetainedComponentsTogether()
+    {
+        var definition = new UiPageDefinition(context => new(new PageView()))
+        {
+            CreateState = _ => new Tracker(),
+            CreateViewModel = _ => new Tracker(),
+            Retention = new() { State = UiPageRetention.Transient, ViewModel = UiPageRetention.Cached, View = UiPageRetention.Cached },
+            Dependencies = UiPageComponentDependencies.ViewModelUsesState | UiPageComponentDependencies.ViewUsesViewModel,
+        };
+        await using var host = new Host(_ => definition);
+        await Open(host, 1);
+        var oldView = host.View;
+        var oldState = (Tracker)host.Active.State!;
+        var oldModel = (Tracker)host.Active.ViewModel!;
+        await Open(host, 2);
+        Assert.That(oldView.Disposals, Is.EqualTo(1));
+        Assert.That(oldState.Disposals, Is.EqualTo(1));
+        Assert.That(oldModel.Disposals, Is.EqualTo(1));
+        Applied(await host.Navigation.BackAsync());
+        Assert.That(host.View, Is.Not.SameAs(oldView));
+        Assert.That(host.Active.ViewModel, Is.Not.SameAs(oldModel));
+        Assert.That(host.Active.State, Is.Not.SameAs(oldState));
+    }
+
     private static async Task Open(Host host, int id) => Applied(await host.Navigation.NavigateAsync(Page.At(id)));
 
     private static void Applied(UiNavigationOutcome outcome) =>

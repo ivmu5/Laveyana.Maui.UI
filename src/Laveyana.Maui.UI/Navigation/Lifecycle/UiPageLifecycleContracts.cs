@@ -40,6 +40,20 @@ public enum UiPageRetention
     Persistent,
 }
 
+/// <summary>Declares direct component references that cannot be repaired by rebinding.</summary>
+[Flags]
+public enum UiPageComponentDependencies
+{
+    /// <summary>Components can be retained independently; binding contexts may be rebound.</summary>
+    None = 0,
+    /// <summary>The view model captures the state instance.</summary>
+    ViewModelUsesState = 1,
+    /// <summary>The view or a page section captures the view model instance.</summary>
+    ViewUsesViewModel = 2,
+    /// <summary>The view or a page section captures the state instance.</summary>
+    ViewUsesState = 4,
+}
+
 /// <summary>Configures retention independently for page state, view model, and view.</summary>
 public sealed class UiPageRetentionPolicy
 {

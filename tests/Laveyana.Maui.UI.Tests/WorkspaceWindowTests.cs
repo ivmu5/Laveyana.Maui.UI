@@ -256,6 +256,189 @@ public sealed class WorkspaceWindowTests
         }
     }
 
+    [Test]
+    public async Task PageSectionsReplaceWindowSlotsAndMoveWithoutRecreatingOrRetainingInactiveViews()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var original = new Label { Text = "window" };
+        var first = new Label { Text = "page one" };
+        var second = new Label { Text = "page two" };
+        var inline = new Grid();
+        var definition = new UiWorkspaceBuilder()
+            .View(Editor, _ => original)
+            .Fallback("default", profile => profile.Grid([GridLength.Star], [GridLength.Star, GridLength.Star])
+                .Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()), application, new InlineDispatcher());
+        Assert.That(workspace.Resize(Viewport(1200, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        var permanentFrame = Frame(original);
+        var firstPage = new UiWorkspacePageOptions().Section(Editor, first).Section(Inline, inline)
+            .ConfigureLayout(layout =>
+            {
+                if (layout.Viewport.Orientation == UiWorkspaceOrientation.Portrait)
+                    layout.Grid(Inline, [GridLength.Star], [GridLength.Star])
+                        .Place(new(Inline, Column: 1))
+                        .Place(new(Editor, Parent: Inline, Presentation: UiWorkspacePresentation.Inline));
+            });
+        Assert.That(workspace.SetPage(firstPage).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        var firstFrame = Frame(first);
+        Assert.That(permanentFrame.Parent, Is.Null);
+        Assert.That(workspace.FindView(Editor), Is.SameAs(first));
+        Assert.That(workspace.Resize(Viewport(500, 900)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(first.Parent, Is.SameAs(firstFrame));
+        Assert.That(firstFrame.Parent, Is.SameAs(inline));
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions().Section(Editor, second)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(first.Parent, Is.Null);
+        Assert.That(inline.Parent, Is.Null);
+        Assert.That(workspace.FindView(Editor), Is.SameAs(second));
+        Assert.That(workspace.SetPage(firstPage).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(second.Parent, Is.Null);
+        Assert.That(workspace.FindView(Editor), Is.SameAs(first));
+        Assert.That(workspace.SetPage(null).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(first.Parent, Is.Null);
+        Assert.That(workspace.FindView(Editor), Is.SameAs(original));
+        Assert.That(original.Parent, Is.SameAs(permanentFrame));
+    }
+
+    [Test]
+    public async Task RejectedPageSectionPlanAndPostCommitObserverFailureHaveDistinctOutcomes()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var original = new Label();
+        var rejected = new Label();
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => original)
+            .Fallback("default", profile => profile.Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()) { Title = "original" }, application, new InlineDispatcher());
+        Assert.That(workspace.Resize(Viewport(600, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        var before = workspace.CurrentLayout;
+        var invalid = new UiWorkspacePageOptions { Title = "bad" }.Section(Editor, rejected)
+            .ConfigureLayout(layout => layout.Place(new(Editor, ColumnSpan: 2)));
+        Assert.That(workspace.SetPage(invalid).Status, Is.EqualTo(UiResultStatus.Failed));
+        Assert.That(workspace.CurrentLayout, Is.SameAs(before));
+        Assert.That(rejected.Parent, Is.Null);
+        Assert.That(workspace.FindView(Editor), Is.SameAs(original));
+        Assert.That(workspace.Context.Window.Title, Is.EqualTo("original"));
+
+        workspace.LayoutChanged += (_, _) => throw new InvalidOperationException("observer failed");
+        var accepted = new UiWorkspacePageOptions { Title = "accepted" }.Section(Editor, rejected);
+        Assert.That(workspace.SetPage(accepted).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.LastError?.Code, Is.EqualTo("workspace.presentation"));
+        Assert.That(workspace.FindView(Editor), Is.SameAs(rejected));
+        Assert.That(workspace.Context.Window.Title, Is.EqualTo("accepted"));
+    }
+
+    [Test]
+    public async Task PageSectionAttachmentFailureRestoresReplacedViewAndReleasesCandidateParent()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var original = new Label();
+        var candidate = new Label();
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => original)
+            .Fallback("default", profile => profile.Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()), application, new InlineDispatcher());
+        Assert.That(workspace.Resize(Viewport(600, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        var frame = Frame(original);
+        var parent = (Grid)frame.Parent!;
+        var before = workspace.CurrentLayout;
+        bool fail = true;
+        parent.ChildAdded += (_, _) =>
+        {
+            if (!fail) return;
+            fail = false;
+            throw new InvalidOperationException("attach failed");
+        };
+        var options = new UiWorkspacePageOptions().Section(Editor, candidate);
+        Assert.That(workspace.SetPage(options).Status, Is.EqualTo(UiResultStatus.Failed));
+        Assert.That(workspace.CurrentLayout, Is.SameAs(before));
+        Assert.That(frame.Parent, Is.SameAs(parent));
+        Assert.That(candidate.Parent, Is.Null);
+        Assert.That(workspace.SetPage(options).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.FindView(Editor), Is.SameAs(candidate));
+    }
+
+    [Test]
+    public async Task ReplacingAnActivePageSectionRollsBackItsDetachedFrameAndTitleOnAttachmentFailure()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var first = new Label { Text = "first" };
+        var next = new Label { Text = "next" };
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => new Label())
+            .Fallback("default", profile => profile.Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()) { Title = "base" }, application, new InlineDispatcher());
+        Assert.That(workspace.Resize(Viewport(600, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions { Title = "first" }.Section(Editor, first)).Status,
+            Is.EqualTo(UiResultStatus.Succeeded));
+        var frame = Frame(first);
+        var parent = (Grid)frame.Parent!;
+        var plan = workspace.CurrentLayout;
+        bool fail = true;
+        parent.ChildAdded += (_, _) =>
+        {
+            if (!fail) return;
+            fail = false;
+            throw new InvalidOperationException("section attachment failed");
+        };
+        var page = new UiWorkspacePageOptions { Title = "next" }.Section(Editor, next);
+        Assert.That(workspace.SetPage(page).Status, Is.EqualTo(UiResultStatus.Failed));
+        Assert.That(workspace.CurrentLayout, Is.SameAs(plan));
+        Assert.That(first.Parent, Is.SameAs(frame));
+        Assert.That(frame.Parent, Is.SameAs(parent));
+        Assert.That(next.Parent, Is.Null);
+        Assert.That(workspace.Context.Window.Title, Is.EqualTo("first"));
+        Assert.That(workspace.SetPage(page).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(first.Parent, Is.Null);
+        Assert.That(workspace.SetPage(null).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.Context.Window.Title, Is.EqualTo("base"));
+    }
+
+    [Test]
+    public async Task NativeTitleObserverFailureDoesNotRejectCommittedSectionsOrQueueMoreTitleWrites()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var original = new Label();
+        var first = new Label();
+        var second = new Label();
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => original)
+            .Fallback("default", profile => profile.Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()) { Title = "base" }, application, new InlineDispatcher());
+        Assert.That(workspace.Resize(Viewport(600, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions { Title = "first" }.Section(Editor, first)).Status,
+            Is.EqualTo(UiResultStatus.Succeeded));
+        int titleChanges = 0;
+        workspace.Context.Window.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName != nameof(Window.Title)) return;
+            titleChanges++;
+            throw new InvalidOperationException("title subscriber failed");
+        };
+
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions { Title = "second" }.Section(Editor, second)).Status,
+            Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.FindView(Editor), Is.SameAs(second));
+        Assert.That(first.Parent, Is.Null);
+        Assert.That(second.Parent, Is.Not.Null);
+        Assert.That(workspace.LastError?.Code, Is.EqualTo("workspace.title"));
+        Assert.That(titleChanges, Is.EqualTo(1));
+        Assert.That(workspace.Context.Window.Title, Is.EqualTo("second"));
+
+        Assert.That(workspace.SetPage(null).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.FindView(Editor), Is.SameAs(original));
+        Assert.That(second.Parent, Is.Null);
+        Assert.That(workspace.LastError?.Code, Is.EqualTo("workspace.title"));
+        Assert.That(titleChanges, Is.EqualTo(1));
+        await workspace.DisposeAsync();
+        Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.True);
+    }
+
     private static UiWorkspaceBuilder StandardBuilder(Func<UiWorkspaceServices, Label> editor, Func<Grid>? groupFactory = null) => new UiWorkspaceBuilder()
         .View(Editor, editor)
         .View(Inline, _ => groupFactory?.Invoke() ?? new Grid())

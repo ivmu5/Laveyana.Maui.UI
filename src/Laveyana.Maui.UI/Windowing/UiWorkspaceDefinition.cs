@@ -41,8 +41,7 @@ public sealed class UiWorkspaceDefinition
     {
         if (!double.IsFinite(viewport.Width) || !double.IsFinite(viewport.Height) || viewport.Width <= 0 || viewport.Height <= 0)
             throw new ArgumentOutOfRangeException(nameof(viewport));
-        if (page is not null && page.OverriddenSlots.Any(slot => !_factories.ContainsKey(slot)))
-            throw new ArgumentException("Page overrides use registered workspace slots.", nameof(page));
+        ValidatePage(page);
 
         WorkspaceProfile profile;
         if (page?.Profile is { } requested)
@@ -53,8 +52,22 @@ public sealed class UiWorkspaceDefinition
         else profile = _profiles.FirstOrDefault(candidate => candidate.Match?.Accepts(viewport) == true) ?? _fallback;
 
         var resolved = profile.Resolve(viewport);
-        var ordered = WorkspaceResolver.Validate(resolved, _factories);
-        return new UiWorkspaceLayoutPlan(resolved with { Placements = WorkspaceResolver.ApplyVisibility(ordered, page) });
+        if (page is not null) resolved = page.ResolveLayout(resolved, viewport);
+        var ordered = WorkspaceResolver.Validate(resolved, _factories, page);
+        return new UiWorkspaceLayoutPlan(resolved with { Placements = ordered });
+    }
+
+    internal void ValidatePage(UiWorkspacePageOptions? page)
+    {
+        if (page is null) return;
+        if (page.Profile is { } profile && !_profiles.Any(candidate => candidate.Name == profile))
+            throw new ArgumentException($"Unknown workspace profile '{profile}'.", nameof(page));
+        if (page.OverriddenSlots.Any(slot => !_factories.ContainsKey(slot) && !page.Sections.ContainsKey(slot)))
+            throw new ArgumentException("Page overrides use registered workspace or page slots.", nameof(page));
+        var names = new HashSet<string>(_factories.Keys.Select(static slot => slot.Name), StringComparer.Ordinal);
+        foreach (var slot in page.Sections.Keys)
+            if (!_factories.ContainsKey(slot) && !names.Add(slot.Name))
+                throw new ArgumentException($"Page slot '{slot.Name}' conflicts with a different registered slot.", nameof(page));
     }
 
     internal View CreateView(UiWorkspaceSlot slot, UiWorkspaceServices context) =>
@@ -63,12 +76,13 @@ public sealed class UiWorkspaceDefinition
 
 internal static class WorkspaceResolver
 {
-    internal static UiWorkspacePlacement[] Validate(WorkspacePlan plan, IReadOnlyDictionary<UiWorkspaceSlot, Func<UiWorkspaceServices, View>> factories)
+    internal static UiWorkspacePlacement[] Validate(WorkspacePlan plan, IReadOnlyDictionary<UiWorkspaceSlot, Func<UiWorkspaceServices, View>> factories,
+        UiWorkspacePageOptions? page = null)
     {
         var index = new Dictionary<UiWorkspaceSlot, UiWorkspacePlacement>();
         foreach (var placement in plan.Placements)
         {
-            if (!factories.ContainsKey(placement.Slot))
+            if (!factories.ContainsKey(placement.Slot) && page?.Sections.ContainsKey(placement.Slot) != true)
                 throw new InvalidOperationException($"The workspace slot '{placement.Slot.Name}' has no view factory.");
             if (!index.TryAdd(placement.Slot, placement))
                 throw new InvalidOperationException($"The workspace slot '{placement.Slot.Name}' appears twice in profile '{plan.Name}'.");
@@ -110,8 +124,9 @@ internal static class WorkspaceResolver
         if (ordered.Count != index.Count)
             throw new InvalidOperationException($"Profile '{plan.Name}' contains a cycle in its grid slots.");
 
+        var visible = ApplyVisibility(ordered.ToArray(), page);
         var occupied = new List<UiWorkspacePlacement>();
-        foreach (var placement in ordered)
+        foreach (var placement in visible)
         {
             if (placement.Presentation is UiWorkspacePresentation.Overlay or UiWorkspacePresentation.Collapsed) continue;
             foreach (var other in occupied)
@@ -119,7 +134,7 @@ internal static class WorkspaceResolver
                     throw new InvalidOperationException($"Slots '{other.Slot.Name}' and '{placement.Slot.Name}' overlap.");
             occupied.Add(placement);
         }
-        return ordered.ToArray();
+        return visible;
     }
 
     internal static UiWorkspacePlacement[] ApplyVisibility(UiWorkspacePlacement[] ordered, UiWorkspacePageOptions? page)

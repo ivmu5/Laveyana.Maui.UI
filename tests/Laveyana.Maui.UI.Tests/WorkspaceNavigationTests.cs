@@ -76,6 +76,45 @@ public sealed class WorkspaceNavigationTests
         Assert.That(window.Title, Is.EqualTo("Main"));
     }
 
+    [Test]
+    public async Task SimplePresenterDisposesDetachedSectionsAndKeepsCurrentSectionOnRejectedTransition()
+    {
+        await using var services = new ServiceCollection().AddLaveyanaUiCore().BuildServiceProvider();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var outlet = new ContentView();
+        var section = new UiWorkspaceSlot<TrackingLabel>("page.tools");
+        var definition = new UiWorkspaceBuilder().View(UiWorkspaceSlots.Content, _ => outlet)
+            .FiveZoneFallback("normal").Build();
+        var dispatcher = new ImmediateDispatcher();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()), application, dispatcher);
+        Assert.That(workspace.Resize(new(900, 600, DevicePlatform.WinUI, DeviceIdiom.Desktop)).Status,
+            Is.EqualTo(UiResultStatus.Succeeded));
+        var route = new UiPageKey<int>("section");
+        var sections = new List<TrackingLabel>();
+        var presenter = new UiWorkspaceNavigationPresenter(workspace, outlet, dispatcher, entry =>
+        {
+            var tools = new TrackingLabel();
+            sections.Add(tools);
+            return new(new TrackingLabel(), new UiWorkspacePageOptions
+            {
+                Profile = entry.Page.Get(route) == 2 ? "missing" : null
+            }.Section(section, tools).ConfigureLayout(layout =>
+                layout.Place(new(section, Layer: UiWorkspaceLayer.Overlay, Presentation: UiWorkspacePresentation.Overlay))));
+        });
+        await using var navigation = new UiNavigationScope(presenter);
+        Assert.That((await navigation.NavigateAsync(route.At(1))).Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That((await navigation.NavigateAsync(route.At(2))).Status, Is.EqualTo(UiNavigationStatus.Failed));
+        Assert.That(workspace.FindView(section), Is.SameAs(sections[0]));
+        Assert.That(sections[0].Disposed, Is.Zero);
+        Assert.That(sections[1].Disposed, Is.EqualTo(1));
+        Assert.That((await navigation.NavigateAsync(route.At(3))).Status, Is.EqualTo(UiNavigationStatus.Applied));
+        Assert.That(sections[0].Parent, Is.Null);
+        Assert.That(sections[0].Disposed, Is.EqualTo(1));
+        await navigation.DisposeAsync();
+        Assert.That(sections.Select(item => item.Disposed), Is.All.EqualTo(1));
+    }
+
     private sealed class TrackingLabel : Label, IDisposable
     {
         public int Disposed { get; private set; }

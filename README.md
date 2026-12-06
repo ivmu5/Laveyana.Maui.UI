@@ -347,6 +347,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [State and collections performance (S05)](docs/v1-state-collections-performance.md) describes the incremental projection path, commit allocation reductions and rollback semantics.
 
+[Page-owned workspace sections and lifecycle (S06)](docs/v1-workspace-lifecycle.md) documents adaptive page sections, visibility-aware activities and retention dependencies.
+
 ### RAM transactions and persistence
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.

@@ -196,6 +196,8 @@ public enum UiWorkspaceVisibility
 public sealed class UiWorkspacePageOptions
 {
     private readonly Dictionary<UiWorkspaceSlot, UiWorkspaceVisibility> _visibility = [];
+    private readonly Dictionary<UiWorkspaceSlot, View> _sections = [];
+    private Action<UiWorkspacePageLayout>? _configureLayout;
 
     /// <summary>Gets the manually selected profile name, when specified.</summary>
     public string? Profile { get; init; }
@@ -212,6 +214,42 @@ public sealed class UiWorkspacePageOptions
         return this;
     }
 
+    /// <summary>Provides a page-owned view for a standard or custom slot.</summary>
+    /// <remarks>The navigation outlet (Content) remains owned by the window. Supply distinct,
+    /// unattached instances and let the page lifecycle own their disposal.</remarks>
+    public UiWorkspacePageOptions Section<TView>(UiWorkspaceSlot<TView> slot, TView view) where TView : View
+    {
+        ArgumentNullException.ThrowIfNull(slot);
+        ArgumentNullException.ThrowIfNull(view);
+        if (ReferenceEquals(slot, UiWorkspaceSlots.Content))
+            throw new ArgumentException("The Content slot is the navigation outlet.", nameof(slot));
+        if (view.Parent is not null || _sections.Any(pair => !ReferenceEquals(pair.Key, slot) && ReferenceEquals(pair.Value, view)))
+            throw new ArgumentException("Page sections need distinct, unattached views.", nameof(view));
+        if (!_sections.TryAdd(slot, view)) throw new ArgumentException("The page section is already registered.", nameof(slot));
+        return this;
+    }
+
+    /// <summary>Overrides placements and grid geometry after the window profile is resolved.</summary>
+    /// <remarks>The callback must be pure and may run on every resize. Do not construct views or
+    /// mutate application state in it. Unspecified placements inherit the window profile.</remarks>
+    public UiWorkspacePageOptions ConfigureLayout(Action<UiWorkspacePageLayout> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        _configureLayout += configure;
+        return this;
+    }
+
+    internal IReadOnlyDictionary<UiWorkspaceSlot, View> Sections => _sections;
+    internal bool TryGetSection(UiWorkspaceSlot slot, out View? view) => _sections.TryGetValue(slot, out view);
+
+    internal WorkspacePlan ResolveLayout(WorkspacePlan plan, UiWorkspaceViewport viewport)
+    {
+        if (_configureLayout is null) return plan;
+        var layout = new UiWorkspacePageLayout(plan, viewport);
+        _configureLayout(layout);
+        return layout.Build();
+    }
+
     internal UiWorkspaceVisibility VisibilityOf(UiWorkspaceSlot slot) => _visibility.GetValueOrDefault(slot);
     internal IEnumerable<UiWorkspaceSlot> OverriddenSlots => _visibility.Keys;
 
@@ -219,6 +257,79 @@ public sealed class UiWorkspacePageOptions
     {
         var copy = new UiWorkspacePageOptions { Profile = Profile, Title = Title };
         foreach (var (slot, visibility) in _visibility) copy._visibility.Add(slot, visibility);
+        foreach (var (slot, view) in _sections) copy._sections.Add(slot, view);
+        copy._configureLayout = _configureLayout;
         return copy;
     }
+}
+
+/// <summary>Edits a resolved window layout for one page and viewport.</summary>
+public sealed class UiWorkspacePageLayout
+{
+    private readonly WorkspacePlan _base;
+    private WorkspaceGrid _root;
+    private readonly Dictionary<UiWorkspaceSlot<Grid>, WorkspaceGrid> _groups;
+    private readonly Dictionary<UiWorkspaceSlot, UiWorkspacePlacement> _placements;
+
+    internal UiWorkspacePageLayout(WorkspacePlan plan, UiWorkspaceViewport viewport)
+    {
+        _base = plan;
+        _root = plan.Root;
+        _groups = new(plan.Groups);
+        _placements = plan.Placements.ToDictionary(static placement => placement.Slot);
+        Viewport = viewport;
+    }
+
+    /// <summary>Gets the measured client area, including device and orientation.</summary>
+    public UiWorkspaceViewport Viewport { get; }
+    /// <summary>Gets the inherited profile name.</summary>
+    public string Profile => _base.Name;
+
+    /// <summary>Gets the current placement of a slot, or null when it is absent.</summary>
+    public UiWorkspacePlacement? Find(UiWorkspaceSlot slot) => _placements.GetValueOrDefault(slot);
+
+    /// <summary>Replaces root grid dimensions for this page.</summary>
+    public UiWorkspacePageLayout Grid(IEnumerable<GridLength> rows, IEnumerable<GridLength> columns, double spacing = 0)
+    {
+        _root = new(rows, columns, spacing);
+        return this;
+    }
+
+    /// <summary>Defines a nested grid for inline sections.</summary>
+    public UiWorkspacePageLayout Grid(UiWorkspaceSlot<Grid> slot, IEnumerable<GridLength> rows,
+        IEnumerable<GridLength> columns, double spacing = 0)
+    {
+        ArgumentNullException.ThrowIfNull(slot);
+        _groups[slot] = new(rows, columns, spacing);
+        return this;
+    }
+
+    /// <summary>Adds or replaces a slot placement, including layer, parent, spans and visibility.</summary>
+    public UiWorkspacePageLayout Place(UiWorkspacePlacement placement)
+    {
+        ArgumentNullException.ThrowIfNull(placement);
+        ArgumentNullException.ThrowIfNull(placement.Slot);
+        _placements[placement.Slot] = placement;
+        return this;
+    }
+
+    /// <summary>Removes a placement and its grid definition. Reposition or remove its children explicitly.</summary>
+    public UiWorkspacePageLayout Remove(UiWorkspaceSlot slot)
+    {
+        ArgumentNullException.ThrowIfNull(slot);
+        _placements.Remove(slot);
+        if (slot is UiWorkspaceSlot<Grid> grid) _groups.Remove(grid);
+        return this;
+    }
+
+    /// <summary>Overrides the compact notification rail inset, in DIP.</summary>
+    public UiWorkspacePageLayout CompactRailInset(double inset)
+    {
+        if (!double.IsFinite(inset) || inset < 0) throw new ArgumentOutOfRangeException(nameof(inset));
+        _inset = inset;
+        return this;
+    }
+
+    private double? _inset;
+    internal WorkspacePlan Build() => new(_base.Name, _root, new(_groups), _placements.Values.ToArray(), _inset ?? _base.CompactRailInset);
 }

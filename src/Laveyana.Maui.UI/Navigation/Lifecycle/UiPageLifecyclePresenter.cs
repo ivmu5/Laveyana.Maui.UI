@@ -46,6 +46,7 @@ public sealed class UiPageLifecyclePresenter : IUiNavigationPresenter
             window.Stopped += OnWindowStopped;
         }
         Visibility.RenderAvailabilityChanged += OnVisibility;
+        _workspace.LayoutChanged += OnLayoutChanged;
         _shutdown = new(StopAsync);
     }
 
@@ -141,7 +142,7 @@ public sealed class UiPageLifecyclePresenter : IUiNavigationPresenter
         try
         {
             entry.Context ??= new(navigation, _workspace.Context.Scope.CreateChild(UiScopeKind.Page),
-                entry.Definition, _owner, ReportException);
+                entry.Definition, _owner, ReportException, _workspace.IsSectionVisible);
             entry.Context.EnsureComponents();
         }
         catch
@@ -207,7 +208,12 @@ public sealed class UiPageLifecyclePresenter : IUiNavigationPresenter
         var policy = definition.Retention;
         if (policy is null || !Enum.IsDefined(policy.State) || !Enum.IsDefined(policy.ViewModel) || !Enum.IsDefined(policy.View))
             throw new InvalidOperationException("The page retention policy is invalid.");
+        const UiPageComponentDependencies allowed = UiPageComponentDependencies.ViewModelUsesState |
+            UiPageComponentDependencies.ViewUsesState | UiPageComponentDependencies.ViewUsesViewModel;
+        if ((definition.Dependencies & ~allowed) != 0) throw new InvalidOperationException("The page dependencies are invalid.");
     }
+
+    private void OnLayoutChanged(object? sender, UiWorkspaceLayoutPlan plan) => OnVisibility(Visibility.CanRender);
 
     private void OnVisibility(bool visible)
     {
@@ -264,6 +270,7 @@ public sealed class UiPageLifecyclePresenter : IUiNavigationPresenter
         {
             _disposed = true;
             Visibility.RenderAvailabilityChanged -= OnVisibility;
+            _workspace.LayoutChanged -= OnLayoutChanged;
             if (_tracksWindowVisibility)
             {
                 var window = _workspace.Context.Window;
@@ -304,6 +311,7 @@ public sealed class UiPageLifecyclePresenter : IUiNavigationPresenter
         IUiNavigationActivation visual) : IUiNavigationActivation
     {
         private Entry? _previous;
+        private UiNavigationSnapshot? _previousHistory;
         private UiPageLifecycleState _nextState;
         private bool _began;
 
@@ -313,6 +321,7 @@ public sealed class UiPageLifecyclePresenter : IUiNavigationPresenter
             {
                 host.VerifyAccess();
                 _previous = host._active;
+                _previousHistory = host._history;
                 _nextState = next?.Context?.Lifecycle ?? UiPageLifecycleState.Created;
                 _began = true;
                 var leaving = _previous?.Context;
@@ -347,6 +356,7 @@ public sealed class UiPageLifecyclePresenter : IUiNavigationPresenter
                         if (!ReferenceEquals(next, _previous))
                             next?.Context?.MoveTo(_nextState, visible: false);
                         host._active = _previous;
+                        host._history = _previousHistory;
                         _previous?.Context?.MoveTo(UiPageLifecycleState.Active, host.CanRender);
                     }).ConfigureAwait(false);
                 }

@@ -66,7 +66,7 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
                 if (view.Parent is { } parent &&
                     (!ReferenceEquals(parent, _stack) || !ReferenceEquals(_active?.View, view)))
                     throw new InvalidOperationException("The page factory returned a view owned by another layout.");
-                candidate = created;
+                candidate = created with { Options = created.Options?.Copy() };
                 owned = view.Parent is null;
             }, cancellationToken).ConfigureAwait(false);
         }
@@ -76,27 +76,48 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        View? previous = null;
+        UiNavigationView? previous = null;
         try
         {
             await _owner.InvokeAsync(() =>
             {
-                previous = _active?.View;
+                previous = _active;
                 _active = null;
                 _workspace.FinishAppearance(_stack);
-                if (previous is not null) _stack.Children.Remove(previous);
+                if (previous is not null) _stack.Children.Remove(previous.View);
                 if (ReferenceEquals(_outlet.Content, _stack)) _outlet.Content = null;
                 try { SetWorkspacePage(null); }
                 catch (ObjectDisposedException) { }
             }).ConfigureAwait(false);
         }
-        finally { await DisposeViewAsync(previous).ConfigureAwait(false); }
+        finally { await DisposePresentationAsync(previous, null).ConfigureAwait(false); }
     }
 
     private void SetWorkspacePage(UiWorkspacePageOptions? options)
     {
         var result = _workspace.SetPage(options);
         if (!result.TryGetValue(out _)) throw new InvalidOperationException(result.Error?.Message ?? "The workspace declined this page.");
+    }
+
+    private async ValueTask DisposePresentationAsync(UiNavigationView? presentation, UiNavigationView? retained)
+    {
+        if (!_ownsViews || presentation is null) return;
+        var keep = new HashSet<View>(ReferenceEqualityComparer.Instance);
+        if (retained is not null)
+        {
+            keep.Add(retained.View);
+            if (retained.Options is { } options) keep.UnionWith(options.Sections.Values);
+        }
+        var owned = new HashSet<View>(ReferenceEqualityComparer.Instance) { presentation.View };
+        if (presentation.Options is { } page) owned.UnionWith(page.Sections.Values);
+        List<Exception>? failures = null;
+        foreach (var view in owned)
+        {
+            if (keep.Contains(view)) continue;
+            try { await DisposeViewAsync(view).ConfigureAwait(false); }
+            catch (Exception failure) { (failures ??= []).Add(failure); }
+        }
+        if (failures is not null) throw new AggregateException(failures);
     }
 
     private async ValueTask DisposeViewAsync(View? view)
@@ -161,9 +182,10 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
 
         public ValueTask DisposeAsync()
         {
-            if (_applied)
-                return ReferenceEquals(_previous?.View, candidate?.View) ? ValueTask.CompletedTask : host.DisposeViewAsync(_previous?.View);
-            return ownsCandidate ? host.DisposeViewAsync(candidate?.View) : ValueTask.CompletedTask;
+            if (_applied) return host.DisposePresentationAsync(_previous, candidate);
+            // A factory may reuse the main view but supply new section instances.
+            return host._ownsViews && (ownsCandidate || candidate?.Options is not null)
+                ? host.DisposePresentationAsync(candidate, _previous) : ValueTask.CompletedTask;
         }
     }
 }
