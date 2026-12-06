@@ -1,26 +1,116 @@
 name: Publish NuGet
 
 on:
+  workflow_run:
+    workflows: [Verify]
+    types: [completed]
+    branches: [master]
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing published release tag (retry only)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+# Serialize automatic and manual publication, including release creation.
 concurrency:
-  group: nuget-release-${{ github.event.release.tag_name }}
+  group: nuget-release
   cancel-in-progress: false
 
 jobs:
+  select:
+    name: Select or create release
+    if: >-
+      github.repository == 'ivmu5/Laveyana.Maui.UI' &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'master' &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+       github.event_name == 'release' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.select.outputs.publish }}
+      tag: ${{ steps.select.outputs.tag }}
+      sha: ${{ steps.select.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || 'master' }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select exact release and prevent duplicate publication
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          VERIFIED_SHA: ${{ github.event.workflow_run.head_sha }}
+          REQUESTED_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          echo 'publish=false' >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT" == workflow_run ]]; then
+            current="$(gh api "repos/$GH_REPO/branches/master" --jq '.commit.sha')"
+            if [[ "$VERIFIED_SHA" != "$current" || "$(git rev-parse HEAD)" != "$VERIFIED_SHA" ]]; then
+              echo 'Verify is not for the latest master commit; skipping.'
+              exit 0
+            fi
+            python3 tools/check_version.py
+            version="$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("Directory.Build.props").findtext("./PropertyGroup/LaveyanaVersion"))')"
+            tag="v$version"
+            # ls-remote status 2 means no matching ref. Other failures must stop.
+            status=0
+            git ls-remote --exit-code origin "refs/tags/$tag" > /dev/null || status=$?
+            if [[ "$status" == 0 ]]; then
+              state="$(gh release view "$tag" --json isDraft --jq '.isDraft')"
+              [[ "$state" == false ]] || { echo "Tag $tag belongs to a draft; manual review required." >&2; exit 1; }
+              echo "Release $tag already exists; use manual retry if NuGet publication failed."
+              exit 0
+            fi
+            [[ "$status" == 2 ]] || exit "$status"
+            current="$(gh api "repos/$GH_REPO/branches/master" --jq '.commit.sha')"
+            [[ "$VERIFIED_SHA" == "$current" ]] || { echo 'master moved; skipping.'; exit 0; }
+            flags=()
+            if [[ "$version" == 0.* ]]; then flags+=(--prerelease); fi
+            gh release create "$tag" --target "$VERIFIED_SHA" --title "Laveyana.Maui.UI $version" --generate-notes "${flags[@]}"
+          else
+            tag="$REQUESTED_TAG"
+          fi
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.[0-9]{2}\.(0[1-9]|1[0-2])\.[1-9][0-9]*$ ]] || { echo 'Invalid release tag' >&2; exit 1; }
+          state="$(gh release view "$tag" --json isDraft --jq '.isDraft')"
+          [[ "$state" == false ]] || { echo 'Release must be published' >&2; exit 1; }
+          git fetch --no-tags origin "refs/tags/$tag"
+          sha="$(git rev-parse 'FETCH_HEAD^{commit}')"
+          git fetch --no-tags origin master
+          git merge-base --is-ancestor "$sha" FETCH_HEAD
+          if [[ "$EVENT" == workflow_run && "$sha" != "$VERIFIED_SHA" ]]; then
+            echo 'Release tag does not resolve to the verified commit' >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
   prepare:
     name: Validate release, test and pack
-    if: github.repository == 'ivmu5/Laveyana.Maui.UI'
+    needs: select
+    if: needs.select.outputs.publish == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ needs.select.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
@@ -32,7 +122,7 @@ jobs:
       - name: Validate release tag and origin
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ needs.select.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python tools/check_version.py --tag $env:RELEASE_TAG
@@ -48,8 +138,13 @@ jobs:
           if ([int]($version.Split('.')[0]) -eq 0 -and -not $release.isPrerelease) {
             throw 'Major zero releases must be marked as GitHub prerelease'
           }
+          git fetch --no-tags origin "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tagCommit = git rev-parse 'FETCH_HEAD^{commit}'
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -ne (git rev-parse HEAD)) { throw 'Release tag moved' }
           git fetch origin master --no-tags
-          git merge-base --is-ancestor HEAD origin/master
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git merge-base --is-ancestor HEAD FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Release commit is not on master' }
       - name: Install Windows MAUI workload
         run: dotnet workload install maui-windows --skip-manifest-update
@@ -103,14 +198,14 @@ jobs:
 
   prepare-android:
     name: Build and pack Android
-    if: github.repository == 'ivmu5/Laveyana.Maui.UI'
-    needs: prepare
+    needs: [select, prepare]
+    if: needs.select.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
@@ -126,7 +221,8 @@ jobs:
 
   publish:
     name: NuGet Trusted Publishing
-    needs: [prepare, prepare-android]
+    needs: [select, prepare, prepare-android]
+    if: needs.select.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: nuget-release
@@ -136,7 +232,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -167,7 +263,7 @@ jobs:
       - name: Publish core first and platform packages second
         shell: bash
         env:
-          VERSION_TAG: ${{ github.event.release.tag_name }}
+          VERSION_TAG: ${{ needs.select.outputs.tag }}
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail

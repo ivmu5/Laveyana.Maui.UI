@@ -12,22 +12,16 @@ English | [Русский](../../ru/maintainers/publishing.md) · [Documentation
 
 The publisher uses a short-lived OIDC exchange. Configure a Trusted Publishers policy on NuGet.org for the owner `ivmu5`, GitHub repository `Laveyana.Maui.UI`, workflow `publish-nuget.yml`, and environment `nuget-release`. Check all three IDs, `Laveyana.Maui.UI`, `Laveyana.Maui.UI.Windows`, and `Laveyana.Maui.UI.Android`. If NuGet requires a separate registration or reservation for a new ID, complete it before release. [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
 
-## Preparing a candidate
+## Automatic releases
 
-Pull requests, Verify, Extended Regression, and merging into `master` validate source and candidates. Publishing is triggered by an explicitly published GitHub Release. S09 removed automatic releases after Verify.
+1. Set a new `LaveyanaVersion` in `Directory.Build.props` using [version rules](versioning.md).
+2. Merge into `master`. A successful push-triggered Verify for the latest master commit starts Publish NuGet. PR checks, failed runs, and superseded commits cannot publish.
+3. If the version has no tag, the publisher creates its GitHub Release at the verified SHA, marks major zero as prerelease, and continues directly to packaging and publishing. All three packages are inspected before OIDC login; core is pushed first.
+4. An existing published release is skipped on subsequent Verify runs. A tag without a published release requires review. If publication fails, rerun failed jobs or manually run Publish NuGet on master with the existing release tag; this does not create a new tag. Manual GitHub Releases also remain supported.
 
-CI builds the three candidates and checks archive structure, metadata, aligned versions, platform dependencies, and analyzer placement. Before publication, candidates must not be distributed as released packages. The first V1 source version is `1.26.12.1`. Assign each new public version in a separate PR.
+Enabling automatic publishing with an already assigned but unreleased version publishes that version after successful Verify. Use the same version for all packages. Never reuse an already published version for different code.
 
-Before V1, complete the readiness and device checks and check the NuGet policy, environment, and `NUGET_USERNAME`. Use Verify for candidate inspection. The publish workflow is for an approved release. [V1 readiness](v1-release-readiness.md) · [Device verification](v1-stress-device-verification.md)
-
-## Publishing an approved release
-
-1. Update `LaveyanaVersion` in `Directory.Build.props` using `v.YY.MM.vv`, for example `0.26.11.1`. Assign the monthly sequence for a publication and restart it at `1` in a new month or on a global version change. [Version rules](versioning.md)
-2. Wait for successful Verify on `master` and run Extended Regression manually before the first public release. Both must pass, including the platform builds.
-3. Create an annotated tag `v<version>`, for example `v0.26.11.1`, on the approved `master` commit.
-4. Publish a GitHub Release for that tag. Mark global version `0` as **Pre-release** on GitHub. NuGet considers the numeric version and its suffix separately from the GitHub label.
-5. GitHub Actions validates the tag, version, commit ancestry, and tests. It compiles the platform consumers, packs all three candidates, and publishes the core package before Windows and Android. The workflow accounts for NuGet's normalization of months `01` through `09`.
-6. Check that all three packages appear on NuGet.org and complete validation.
+Extended Regression, device verification and consumer compatibility remain release-readiness checks to complete before merging a version change; they are not automatic publication gates. The `nuget-release` environment can require human approval. Check all three IDs on NuGet.org after release. [V1 readiness](v1-release-readiness.md) · [Device verification](v1-stress-device-verification.md)
 
 ## Local verification commands
 
@@ -47,7 +41,7 @@ Linux can run portable tests without the Windows workload. iOS and Mac Catalyst 
 
 - Pull requests and `master` run quick verification.
 - On the first day of each month, Extended Regression repeats UI and Core tests five times and builds Android and Apple smoke consumers.
-- Run Extended Regression manually before release.
-- Verify may package candidates for inspection. Publishing starts only from a published GitHub Release with a `v<version>` tag that matches the exact source version. Use two digits for the month and omit leading zeros from the monthly sequence.
+- Run Extended Regression manually before merging a release version.
+- Verify may package candidates for inspection. Publish NuGet starts after successful master Verify for an unreleased version, a published GitHub Release, or an explicit retry. The `v<version>` tag must match the exact source version. Use two digits for the month and omit leading zeros from the monthly sequence.
 
 Only the NuGet publishing job in `nuget-release` has `id-token: write`. The Android package builds on a separate Linux job. Include its package ID in the Trusted Publishing policy.

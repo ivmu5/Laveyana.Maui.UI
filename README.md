@@ -436,7 +436,7 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Stress and device verification (S08)](docs/en/maintainers/v1-stress-device-verification.md) documents deterministic stress workloads and outstanding physical-device acceptance.
 
-[V1 release preparation (S09)](docs/en/maintainers/v1-release-readiness.md) records the API contract, migration limits and outstanding release gates. CI only prepares and inspects packages; publication requires an explicitly published GitHub Release.
+[V1 release preparation (S09)](docs/en/maintainers/v1-release-readiness.md) records the API contract, migration limits and outstanding release gates. Verify inspects candidates; a successful master Verify automatically publishes an unreleased source version.
 
 [Navigation callback safety (R01)](docs/en/workspace/v1-navigation-reentrancy.md) documents non-joining shutdown and bounded follow-up navigation.
 
