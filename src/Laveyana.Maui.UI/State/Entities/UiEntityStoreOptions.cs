@@ -19,6 +19,9 @@ public sealed class UiEntityStoreOptions
     /// <remarks>Opt in for stores whose loader returns initialized generated models. Collections have separate revisions.</remarks>
     public bool TrackObservableChanges { get; init; }
 
+    /// <summary>Gets the cooperative dirty-count threshold. Does not reject or evict committed edits.</summary>
+    public int DirtyHighWatermark { get; init; } = 1024;
+
     /// <summary>Gets the target number of strongly retained entities. Dirty entities and leases can exceed it.</summary>
     public int StrongCapacity { get; init; } = 512;
 
@@ -27,4 +30,17 @@ public sealed class UiEntityStoreOptions
 
     /// <summary>Gets the minimum strong retention time since the last access, including during capacity trimming.</summary>
     public TimeSpan KeepAlive { get; init; }
+}
+
+/// <summary>Samples unsaved workload at a single store observation.</summary>
+/// <param name="DirtyCount">All dirty canonical entities.</param>
+/// <param name="TrackedDirtyCount">Automatically tracked subset.</param>
+/// <param name="HighWatermark">Cooperative producer threshold.</param>
+/// <param name="ActiveSaveCount">Admitted flush operations, including waiting callers.</param>
+/// <param name="OldestDirtyAge">Monotonic elapsed time since the oldest continuously dirty entity became dirty.</param>
+public readonly record struct UiEntityDirtyUsage(int DirtyCount, int TrackedDirtyCount, int HighWatermark,
+    int ActiveSaveCount, TimeSpan OldestDirtyAge)
+{
+    /// <summary>Gets whether cooperative producers should wait before generating further changes.</summary>
+    public bool IsUnderPressure => DirtyCount >= HighWatermark;
 }

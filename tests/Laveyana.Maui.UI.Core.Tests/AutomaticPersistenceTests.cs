@@ -257,6 +257,108 @@ public sealed class AutomaticPersistenceTests
         finally { store.CloseAsync(UiEntityClosePolicy.Discard).AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
     }
 
+    [Test]
+    public void CapacityOneRotatesContinuouslyEditedTrackedKeysWithoutLosingLatestSnapshots()
+    {
+        var store = CreateStore();
+        try
+        {
+            var provider = new Provider();
+            var saver = CreateSaver(store, provider);
+            var models = Enumerable.Range(1, 8).Select(id => store.Register(new PersistedTrack { Id = id })).ToArray();
+            var seen = new List<int>();
+            saver.Saved += (_, saved) => seen.Add(saved.Acknowledgement.Key);
+            int edit = 0;
+            provider.BeforeSave = () =>
+            {
+                models[0].Title = $"edit-{++edit}";
+                return Task.CompletedTask;
+            };
+            for (int i = 0; i < models.Length; i++)
+                Assert.That(saver.FlushAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(seen, Is.EqualTo(Enumerable.Range(1, 8)));
+            Assert.That(store.DirtyCount, Is.EqualTo(1));
+            Assert.That(saver.GetUsage().SupersededConfirmations, Is.EqualTo(1));
+            provider.BeforeSave = null;
+            var latest = models[0].Title;
+            Assert.That(saver.FlushAndCloseAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(provider.Writes[1].Snapshot, Is.EqualTo(latest));
+            Assert.That(store.DirtyCount, Is.Zero);
+        }
+        finally { store.CloseAsync(UiEntityClosePolicy.Discard).AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
+    }
+
+    [Test]
+    public void DirtyPressureDoesNotDropCommittedChangesAndOnlyCurrentAcknowledgementsReleaseWaiters()
+    {
+        var store = new EntityStore<int, PersistedTrack>(new()
+        {
+            TrackObservableChanges = true, DirtyHighWatermark = 2,
+        });
+        try
+        {
+            var first = store.Register(new PersistedTrack { Id = 1 });
+            store.Register(new PersistedTrack { Id = 2 });
+            Assert.That(store.GetDirtyUsage().IsUnderPressure, Is.True);
+            Assert.That(store.TryGetDirtyTicket(1, out var old), Is.True);
+            using var cancel = new CancellationTokenSource();
+            var cancelled = store.WaitForDirtyCapacityAsync(cancel.Token);
+            var waiting = store.WaitForDirtyCapacityAsync();
+            Assert.That(waiting.IsCompleted, Is.False);
+            cancel.Cancel();
+            Assert.CatchAsync<OperationCanceledException>(async () => await cancelled.WaitAsync(Deadline));
+            var age = store.GetDirtyUsage().OldestDirtyAge;
+            first.Title = "new";
+            Assert.That(store.GetDirtyUsage().OldestDirtyAge, Is.GreaterThanOrEqualTo(age));
+            Assert.That(store.MarkSaved(1, old), Is.False);
+            Assert.That(waiting.IsCompleted, Is.False);
+            store.Register(new PersistedTrack { Id = 3 });
+            Assert.That(store.DirtyCount, Is.EqualTo(3));
+            Assert.That(store.TryGetDirtyTicket(2, out var ticket), Is.True);
+            Assert.That(store.MarkSaved(2, ticket), Is.True);
+            Assert.That(waiting.IsCompleted, Is.False);
+            Assert.That(store.TryGetDirtyTicket(3, out ticket), Is.True);
+            Assert.That(store.MarkSaved(3, ticket), Is.True);
+            waiting.WaitAsync(Deadline).GetAwaiter().GetResult();
+            Assert.That(store.GetDirtyUsage().IsUnderPressure, Is.False);
+            Assert.That(store.DirtyCount, Is.EqualTo(1));
+            Assert.That(first.Title, Is.EqualTo("new"));
+        }
+        finally { store.CloseAsync(UiEntityClosePolicy.Discard).AsTask().WaitAsync(Deadline).GetAwaiter().GetResult(); }
+    }
+
+    [Test]
+    public void AutomaticDelayCanBeCancelledAndExplicitDrainIsNotThrottled()
+    {
+        var store = CreateStore();
+        using var stop = new CancellationTokenSource();
+        Task<UiResult<int>>? loop = null;
+        try
+        {
+            var provider = new Provider();
+            var saver = new UiQueuedEntitySaver<int, PersistedTrack, string>(store, provider,
+                new() { Capacity = 1, MaximumBatch = 1, FlushThreshold = 1, AutomaticBatchDelay = TimeSpan.FromMinutes(1) },
+                static snapshot => snapshot.Get(PersistedTrack.ObservableKeys.Title));
+            store.Register(new PersistedTrack { Id = 1 });
+            store.Register(new PersistedTrack { Id = 2 });
+            var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            saver.Saved += (_, _) => saved.TrySetResult();
+            loop = saver.RunAutoSaveAsync(TimeSpan.Zero, stop.Token);
+            saved.Task.WaitAsync(Deadline).GetAwaiter().GetResult();
+            Assert.That(store.DirtyCount, Is.EqualTo(1));
+            stop.Cancel();
+            Assert.That(loop.WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Cancelled));
+            Assert.That(saver.FlushAndCloseAsync().WaitAsync(Deadline).GetAwaiter().GetResult().Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(provider.Writes.Count, Is.EqualTo(2));
+        }
+        finally
+        {
+            stop.Cancel();
+            if (loop is not null) loop.WaitAsync(Deadline).GetAwaiter().GetResult();
+            store.CloseAsync(UiEntityClosePolicy.Discard).AsTask().WaitAsync(Deadline).GetAwaiter().GetResult();
+        }
+    }
+
     private static EntityStore<int, PersistedTrack> CreateStore() =>
         new(new() { TrackObservableChanges = true, StrongCapacity = 0 },
             static (id, _) => ValueTask.FromResult<PersistedTrack?>(new PersistedTrack { Id = id }));

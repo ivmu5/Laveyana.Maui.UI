@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.State.Generated;
@@ -32,7 +33,10 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     private int _activeSaves;
     private readonly int _capacity;
     private readonly bool _trackObservable;
-    private readonly HashSet<Entry> _trackedDirty = [];
+    private readonly LinkedList<Entry> _trackedDirty = new();
+    private readonly LinkedList<Entry> _dirtyOrder = new();
+    private readonly int _dirtyHighWatermark;
+    private TaskCompletionSource? _capacitySignal;
     private TaskCompletionSource? _dirtySignal;
     private readonly double _idleTtl;
     private readonly double _keepAlive;
@@ -77,6 +81,8 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             ArgumentOutOfRangeException.ThrowIfLessThan(options.IdleTimeToLive, TimeSpan.Zero);
         _capacity = options.StrongCapacity;
         _trackObservable = options.TrackObservableChanges;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.DirtyHighWatermark);
+        _dirtyHighWatermark = options.DirtyHighWatermark;
         if (!Enum.IsDefined(options.ClosePolicy)) throw new ArgumentOutOfRangeException(nameof(options));
         _closePolicy = options.ClosePolicy;
         long frequency = _clock.TimestampFrequency;
@@ -120,9 +126,57 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
 
     private void SetDirtyTicket(Entry entry, long ticket)
     {
-        if (entry.DirtyTicket == 0 && ticket != 0) _dirtyCount++;
-        else if (entry.DirtyTicket != 0 && ticket == 0) _dirtyCount--;
+        if (entry.DirtyTicket == 0 && ticket != 0)
+        {
+            _dirtyCount++;
+            entry.DirtySince = Stopwatch.GetTimestamp();
+            entry.DirtyPosition = _dirtyOrder.AddLast(entry);
+        }
+        else if (entry.DirtyTicket != 0 && ticket == 0)
+        {
+            _dirtyCount--;
+            _dirtyOrder.Remove(entry.DirtyPosition!);
+            entry.DirtyPosition = null;
+            if (_dirtyCount < _dirtyHighWatermark)
+            {
+                _capacitySignal?.TrySetResult();
+                _capacitySignal = null;
+            }
+        }
         entry.DirtyTicket = ticket;
+    }
+
+    /// <summary>Samples unsaved workload and oldest continuous dirty age without scanning the registry.</summary>
+    public UiEntityDirtyUsage GetDirtyUsage()
+    {
+        lock (_gate)
+        {
+            var age = _dirtyOrder.First is { } first
+                ? Stopwatch.GetElapsedTime(first.Value.DirtySince) : TimeSpan.Zero;
+            return new(_dirtyCount, _trackedDirty.Count, _dirtyHighWatermark, _activeSaves, age);
+        }
+    }
+
+    /// <summary>Waits until the dirty count is below the configured soft watermark.</summary>
+    /// <remarks>Call before producing bounded chunks, outside model updates and resource leases.
+    /// This is cooperative backpressure, not a reservation or hard quota. Closing the store wakes waiters.</remarks>
+    public async Task WaitForDirtyCapacityAsync(CancellationToken cancellationToken = default)
+    {
+        if (UiPersistenceCallbackScope.IsActive)
+            throw new InvalidOperationException("A persistence callback cannot wait for dirty capacity.");
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Task wait;
+            lock (_gate)
+            {
+                EnsureActive();
+                if (_dirtyCount < _dirtyHighWatermark) return;
+                _capacitySignal ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wait = _capacitySignal.Task;
+            }
+            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     internal IEqualityComparer<TKey> KeyComparer => _comparer;
@@ -308,7 +362,11 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             EnsureActive();
             if (!_registry.TryGetValue(key, out var entry) || entry.DirtyTicket != ticket) return false;
             SetDirtyTicket(entry, 0);
-            _trackedDirty.Remove(entry);
+            if (entry.TrackedPosition is { } position)
+            {
+                _trackedDirty.Remove(position);
+                entry.TrackedPosition = null;
+            }
             entry.TrackedSnapshot = null;
             long now = ObserveTime(sample);
             Retain(entry, entry.Strong!, now);
@@ -487,7 +545,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
 
     private void SignalDirty(Entry entry)
     {
-        _trackedDirty.Add(entry);
+        entry.TrackedPosition ??= _trackedDirty.AddLast(entry);
         _dirtySignal?.TrySetResult();
         _dirtySignal = null;
     }
@@ -509,8 +567,21 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         lock (_gate)
         {
             EnsureActive();
-            return _registry.TryGetValue(key, out var entry) && _trackedDirty.Contains(entry)
+            return _registry.TryGetValue(key, out var entry) && entry.TrackedPosition is not null
                 ? new(entry.Key, entry.DirtyTicket, entry.TrackedSnapshot!) : null;
+        }
+    }
+
+    // Retry order is separate from the age of continuously unsaved data.
+    internal void RotateTrackedDirty(TKey key)
+    {
+        lock (_gate)
+        {
+            if (_registry.TryGetValue(key, out var entry) && entry.TrackedPosition is { } position)
+            {
+                _trackedDirty.Remove(position);
+                _trackedDirty.AddLast(position);
+            }
         }
     }
 
@@ -708,6 +779,9 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
                 if (entry.TrackedCore is { } weak && weak.TryGetTarget(out var core))
                     core.PersistentCommitted -= entry.CommitObserver;
             _trackedDirty.Clear();
+            _dirtyOrder.Clear();
+            _capacitySignal?.TrySetResult();
+            _capacitySignal = null;
             _dirtySignal?.TrySetResult();
             _dirtySignal = null;
             _registry.Clear();
@@ -733,6 +807,9 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         internal int Leases;
         internal long LastAccess;
         internal long DirtyTicket;
+        internal long DirtySince;
+        internal LinkedListNode<Entry>? DirtyPosition;
+        internal LinkedListNode<Entry>? TrackedPosition;
         internal long TrackedRevision;
         internal UiStateSnapshot? TrackedSnapshot;
         internal WeakReference<ObservableStateCore>? TrackedCore;
