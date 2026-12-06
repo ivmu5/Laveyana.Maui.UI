@@ -261,6 +261,71 @@ public sealed class QueuedEntitySaverTests
         finally { await store.CloseAsync(UiEntityClosePolicy.Discard); }
     }
 
+    [Test]
+    public async Task FailedAndPartialBatchesYieldQueuePositionWithoutDiscardingManualWrites()
+    {
+        await using var store = new EntityStore<int, Record>(new() { DirtyHighWatermark = 3, ClosePolicy = UiEntityClosePolicy.Discard });
+        var provider = new MemoryProvider();
+        var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider,
+            new() { Capacity = 3, MaximumBatch = 1, FlushThreshold = 1 });
+        for (int id = 1; id <= 4; id++)
+        {
+            store.Register(new Record(id));
+            Assert.That(store.TryGetDirtyTicket(id, out var ticket), Is.True);
+            Assert.That(saver.TryEnqueue(new(id, 1, ticket, $"value-{id}")), Is.EqualTo(id <= 3));
+        }
+        var seen = new List<int>();
+        provider.Intercept = (writes, _) =>
+        {
+            int id = writes.Single().Key;
+            seen.Add(id);
+            if (seen.Count == 1) return Task.FromResult(UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Failure(new("test.failed", "failure")));
+            if (seen.Count == 2) return Task.FromResult(Acknowledge([]));
+            return Task.FromResult(provider.Save(writes));
+        };
+        Assert.That((await saver.FlushAsync()).Error?.Code, Is.EqualTo("test.failed"));
+        Assert.That(saver.GetUsage().LastErrorCode, Is.EqualTo("test.failed"));
+        Assert.That((await saver.FlushAsync()).Value.Saved, Is.Empty);
+        Assert.That(store.DirtyCount, Is.EqualTo(4));
+        Assert.That((await saver.FlushAsync()).Value.Saved.Single().Acknowledgement.Key, Is.EqualTo(3));
+        Assert.That(store.TryGetDirtyTicket(4, out var fourth), Is.True);
+        Assert.That(saver.TryEnqueue(new(4, 1, fourth, "value-4")), Is.True);
+        for (int i = 0; i < 3; i++) Assert.That((await saver.FlushAsync()).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(seen, Is.EqualTo(new[] { 1, 2, 3, 1, 2, 4 }));
+        var usage = saver.GetUsage();
+        Assert.That(usage.FlushAttempts, Is.EqualTo(6));
+        Assert.That(usage.FailedFlushes, Is.EqualTo(1));
+        Assert.That(usage.ConfirmedWrites, Is.EqualTo(4));
+        Assert.That(usage.CapacityRejections, Is.EqualTo(1));
+        Assert.That(usage.LastErrorCode, Is.Null);
+        Assert.That(usage.PendingCount, Is.Zero);
+        Assert.That(store.GetDirtyUsage().OldestDirtyAge, Is.EqualTo(TimeSpan.Zero));
+    }
+
+    [Test]
+    public async Task ClosingStoreWakesPressureWaitersAndProviderCannotWaitForItsOwnCapacity()
+    {
+        await using var store = new EntityStore<int, Record>(new()
+        {
+            DirtyHighWatermark = 1, ClosePolicy = UiEntityClosePolicy.Discard,
+        });
+        store.Register(new Record(1));
+        var provider = new MemoryProvider();
+        var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+        Assert.That(store.TryGetDirtyTicket(1, out var ticket), Is.True);
+        Assert.That(saver.TryEnqueue(new(1, 1, ticket, "value")), Is.True);
+        provider.Intercept = (_, _) =>
+        {
+            Assert.ThrowsAsync<InvalidOperationException>(async () => await store.WaitForDirtyCapacityAsync());
+            return Task.FromResult(Acknowledge([]));
+        };
+        var wait = store.WaitForDirtyCapacityAsync();
+        Assert.That(wait.IsCompleted, Is.False);
+        Assert.That((await saver.FlushAsync()).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        await store.CloseAsync(UiEntityClosePolicy.Discard);
+        Assert.ThrowsAsync<ObjectDisposedException>(async () => await wait.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
     private static UiResult<IReadOnlyList<UiEntitySaveAck<int>>> Acknowledge(IReadOnlyList<UiEntitySaveAck<int>> items) =>
         UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Success(items);
 
