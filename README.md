@@ -2,9 +2,9 @@
 
 English | [Русский](README.ru.md)
 
-Reusable controls, design primitives and platform integrations for .NET MAUI 10.
+Reusable application infrastructure, native controls and platform integrations for .NET MAUI 10.
 
-Laveyana.Maui.UI is a C# toolkit built on native MAUI views. It helps applications share themes, typography, settings, layout and display-update logic while keeping their own navigation, data and business logic. The portable core can be used independently of the optional Windows and Android packages.
+Laveyana.Maui.UI combines application scopes, observable state, background work and adaptive window navigation with composable MAUI views. Use the complete workspace or individual components; the application supplies business rules, durable storage and platform lifecycle integration.
 
 [NuGet](https://www.nuget.org/packages/Laveyana.Maui.UI/) · [Releases](https://github.com/ivmu5/Laveyana.Maui.UI/releases) · [CI](https://github.com/ivmu5/Laveyana.Maui.UI/actions/workflows/verify.yml) · [MIT](LICENSE)
 
@@ -12,12 +12,11 @@ Laveyana.Maui.UI is a C# toolkit built on native MAUI views. It helps applicatio
 
 ## Features
 
-- Create C# UI with composable factories, fluent extensions and standard MAUI binding.
-- Apply semantic colors, system/light/dark/AMOLED themes, custom palettes and consistent text roles.
-- Build settings panels, lazy sections and tabs, numeric inputs, HSV color selection and appearance editors.
-- Compose adaptive card grids and fixed-height virtual lists; reuse geometry helpers for trees, rails, swipes and popup placement.
-- Display in-app notifications with progress, actions and compact states; coordinate animations and display subscriptions.
-- Integrate custom WinUI window chrome or Android screen, system bar and display callback APIs when needed.
+- Compose native controls, themes, settings and adaptive layouts.
+- Build multi-window workspaces with scoped navigation, retained pages, overlays and platform input.
+- Generate observable models; manage collections, entity identity and RAM transactions.
+- Coordinate background jobs, resource budgets, save queues and progress notifications.
+- Share display callbacks, suspend hidden visual work and collect optional local diagnostics.
 
 ## Installation
 
@@ -95,6 +94,11 @@ public partial class App : Application
 }
 ```
 
+For window-scoped navigation and layout, see the [navigation service guide](docs/v1-navigation-service.md).
+
+<details>
+<summary>Standalone controls and window themes</summary>
+
 Call `workspace.UseTheme(settings)` to scope colors and typography to one window. `FontFamily` can name a registered MAUI font and `TextScale` adjusts design sizes alongside the system's font scaling. Menus and notifications share the window's resources. The [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) factories return MAUI views. `Ui.Text(title, UiTextRole.SectionTitle)` follows the theme size for its role. Apply [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) directly when configuring roles on custom views.
 
 ```csharp
@@ -115,28 +119,35 @@ grid.SetCards([card, Ui.Card(Ui.Text("Recent documents"))]);
 
 Set the returned grid as a page's content or add it to an existing layout. DI is optional for standalone controls and geometry utilities; it is not a requirement for using the entire toolkit.
 
-## Architecture
+</details>
 
+## Architecture
 
 ```text
 MAUI application
   |-- Laveyana.Maui.UI
-  |     |-- Themes / Design / Fluent / Controls
-  |     |-- Layout / Settings / Navigation / Notifications
-  |     `-- Animation / Display / Graphics / Input
-  |-- Laveyana.Maui.UI.Windows --> core + WinUI
-  `-- Laveyana.Maui.UI.Android --> core + Android
+  |     |-- Core / Resources / Scheduling
+  |     |-- State / Collections / Entities / Persistence
+  |     |-- Windowing / Navigation / Input / Overlays
+  |     `-- Themes / Controls / Notifications / Animation
+  |-- Laveyana.Maui.UI.Windows --> Laveyana.Maui.UI
+  `-- Laveyana.Maui.UI.Android --> Laveyana.Maui.UI
+
+Laveyana.Maui.UI.Generators --> analyzers/dotnet/cs/
 ```
 
-The two platform packages depend on the core, not the reverse. No application-specific assemblies, database or required persistence layer are part of the dependency graph.
+The optional native adapters depend on the portable package. The Roslyn generator ships inside the core package as an analyzer, not as a fourth NuGet package. The application supplies storage and business logic.
 
-| Subsystem | Responsibility and entry points |
-| --- | --- |
-| Design and themes | Calculate semantic colors and publish MAUI resources; supply typography independently of theme: [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) |
-| Composition and input | Compose standard views and adapt layout: [`UiAdaptiveGrid`](src/Laveyana.Maui.UI/Layout/UiAdaptiveGrid.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiFluentExtensions`](src/Laveyana.Maui.UI/Fluent/UiFluentExtensions.cs) |
-| Settings and feedback | Own local view state, expose changes to the host app: [`UiSettingsPanel`](src/Laveyana.Maui.UI/Settings/UiSettingsPanel.cs), [`UiTabHost`](src/Laveyana.Maui.UI/Navigation/UiTabHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs) |
-| Motion and display | Finite view animations and shared display ticks: [`UiAnimator`](src/Laveyana.Maui.UI/Animation/UiMotion.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiVisibilityState`](src/Laveyana.Maui.UI/Display/UiVisibilityState.cs) |
-| Platform adapters | Native window and display access: [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidFrameLoop`](src/Laveyana.Maui.UI.Android/Display/UiAndroidFrameLoop.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) |
+| Subsystem | Responsibility | Entry points |
+| --- | --- | --- |
+| Core and jobs | Scopes own services and cancellation; jobs request cooperative resource leases. | [`UiScope`](src/Laveyana.Maui.UI/Core/UiScope.cs), [`UiJobScheduler`](src/Laveyana.Maui.UI/Scheduling/UiJobScheduler.cs), [`UiResourceCoordinator`](src/Laveyana.Maui.UI/Resources/UiResourceCoordinator.cs) |
+| State and collections | Generated models publish revisions on their owner; collections expose incremental projections. | [`UiStateOwner`](src/Laveyana.Maui.UI/State/UiStateOwner.cs), [`UiObservableCollection`](src/Laveyana.Maui.UI/State/Collections/UiObservableCollection.cs), [`UiCollectionView`](src/Laveyana.Maui.UI/State/Collections/UiCollectionView.cs) |
+| Entities and persistence | RAM transactions coordinate model changes; the store and saver track dirty entities and acknowledgements. | [`UiRamContext`](src/Laveyana.Maui.UI/State/Transactions/UiRamContext.cs), [`EntityStore`](src/Laveyana.Maui.UI/State/Entities/EntityStore.cs), [`UiQueuedEntitySaver`](src/Laveyana.Maui.UI/State/Persistence/UiQueuedEntitySaver.cs) |
+| Workspace and pages | Window profiles place typed slots; a lifecycle presenter manages page components and sections. | [`UiWorkspaceBuilder`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceBuilder.cs), [`UiWorkspaceWindow`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceWindow.cs), [`UiPageLifecyclePresenter`](src/Laveyana.Maui.UI/Navigation/Lifecycle/UiPageLifecyclePresenter.cs) |
+| Navigation and input | A window service serializes managed commands from scopes and the input router. | [`UiNavigationService`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationService.cs), [`UiNavigationScope`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationScope.cs), [`UiInputRouter`](src/Laveyana.Maui.UI/Input/UiInputRouter.cs) |
+| Overlays and notifications | Window-owned hosts present menus, dialogs and bounded job or message cards. | [`UiOverlayHost`](src/Laveyana.Maui.UI/Overlays/UiOverlayHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs), [`UiJobNotificationAdapter`](src/Laveyana.Maui.UI/Notifications/UiJobNotificationAdapter.cs) |
+| Design and controls | Themes and typography configure native views; controls and layouts compose them. | [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs) |
+| Rendering and diagnostics | Shared frame delivery follows visual availability; diagnostics retain bounded local samples. | [`UiAnimationCoordinator`](src/Laveyana.Maui.UI/Animation/UiAnimationCoordinator.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDiagnosticBuffer`](src/Laveyana.Maui.UI/Core/UiDiagnosticBuffer.cs) |
 
 <details>
 <summary>Key execution paths</summary>
@@ -155,11 +166,52 @@ UiFrameScheduler.Subscribe -> source factory -> Tick
 
 The resource manager recalculates colors from settings and the requested platform theme. The list stores a snapshot of model references and realizes only a viewport plus overscan. The scheduler does not render views itself: it delivers elapsed seconds to application callbacks.
 
+Managed navigation passes through `UiNavigationService` to the presenter; cancellation before publication restores the previous presentation and history. Jobs acquire cooperative permits from `UiResourceCoordinator`. An opt-in entity saver sends detached snapshots to an application provider and clears matching dirty tickets. See the [navigation](docs/v1-navigation-service.md) and [persistence](docs/v1-persistence-integration.md) contracts.
+
+</details>
+
+<details>
+<summary>Control and platform components</summary>
+
+| Subsystem | Responsibility and entry points |
+| --- | --- |
+| Design and themes | Calculate semantic colors and publish MAUI resources; supply typography independently of theme: [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) |
+| Composition and input | Compose standard views and adapt layout: [`UiAdaptiveGrid`](src/Laveyana.Maui.UI/Layout/UiAdaptiveGrid.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiFluentExtensions`](src/Laveyana.Maui.UI/Fluent/UiFluentExtensions.cs) |
+| Settings and feedback | Own local view state, expose changes to the host app: [`UiSettingsPanel`](src/Laveyana.Maui.UI/Settings/UiSettingsPanel.cs), [`UiTabHost`](src/Laveyana.Maui.UI/Navigation/UiTabHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs) |
+| Motion and display | Finite view animations and shared display ticks: [`UiAnimator`](src/Laveyana.Maui.UI/Animation/UiMotion.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiVisibilityState`](src/Laveyana.Maui.UI/Display/UiVisibilityState.cs) |
+| Platform adapters | Native window and display access: [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidFrameLoop`](src/Laveyana.Maui.UI.Android/Display/UiAndroidFrameLoop.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) |
+
 </details>
 
 ## Public API
 
-### Core
+The quick start shows registration and theme attachment. Open the topic you need for API examples and lifecycle contracts. For an integrated example, use the [Showcase guide](docs/v1-integration.md).
+
+<details>
+<summary>Managed window navigation</summary>
+
+With an existing workspace, dispatcher, presenter and application page addresses, attach a root scope to the window service. Commands from the app and native input share one bounded queue. Do not await a new command inside an executing navigation callback; use `TryDeferNavigate` for a supported follow-up or `RequestStop` for shutdown without waiting.
+
+```csharp
+var input = new UiInputRouter(dispatcher);
+var root = new UiNavigationScope(presenter, new()
+{
+    StartPage = AppPages.Player,
+    HomePage = AppPages.Player,
+    HistoryLimit = 50
+});
+var navigation = workspace.UseNavigation(root, input, new() { Capacity = 64 });
+var overlays = workspace.UseOverlays();
+await navigation.Root.StartAsync();
+await navigation.BackAsync();
+```
+
+See [navigation service](docs/v1-navigation-service.md) for fluent configuration and nested scopes.
+
+</details>
+
+<details>
+<summary>Core</summary>
 
 `UiKey<T>` identifies a value by its type and case-sensitive name. `UiLifetime` provides a cancellation token for work owned by one feature or service. Disposing the lifetime signals cancellation and waits for its registered callbacks. The owner joins its asynchronous work separately.
 
@@ -228,7 +280,10 @@ var result = UiResult<int>.Success(maximum);
 
 Register an `IUiDiagnosticSink` in the host to receive `UiDiagnosticEvent` values from `UiDiagnostics.TryWrite`. Events use the host's `TimeProvider`. By default diagnostics skip event creation. Use stable subsystem and event names and keep personal data out of payloads.
 
-### Resource coordinator
+</details>
+
+<details>
+<summary>Resource coordinator</summary>
 
 Share one application-scoped coordinator among cooperating workers. Each lease accounts for its CPU, read and write counts until disposal.
 
@@ -246,7 +301,10 @@ int workers = lease.Granted.Cpu;
 
 Requests are admitted atomically in priority order with aging and FIFO ties. A blocked request preserves the resources it needs. Disjoint requests can run, and critical work can use reserved CPU within its group limits. `UpdateProfile` changes admission immediately while issued leases keep their permits. A bounded queue reports saturation to the caller. Use `GetUsage()` to inspect active resource counts and pending requests.
 
-### Jobs
+</details>
+
+<details>
+<summary>Jobs</summary>
 
 Register `AddLaveyanaJobs()` after the resource coordinator. Resolve `UiJobScheduler` from the application scope and use a `UiJobGroup` for each owner of background work.
 
@@ -272,7 +330,10 @@ For shutdown and cancellation rules see [Scheduler reliability (S02)](docs/v1-sc
 
 [Resource optimization (S04)](docs/v1-resource-optimization.md) documents cooperative redistribution, managed CPU parallelism and dynamic priorities.
 
-### Observable state runtime
+</details>
+
+<details>
+<summary>Observable state runtime</summary>
 
 `IObservableState` exposes property change notifications, batched updates and snapshots of committed revisions. Apply mutations on the owning context and read committed snapshots from background work. Computed properties evaluate in dependency order and an unchanged value leaves the revision intact.
 
@@ -304,7 +365,10 @@ Models can inherit an existing class. Mark each partial class that declares gene
 
 Observable properties can use initializers and restricted setters. Computed evaluators must have the declared return type and nullability and should be pure. Their dependencies must be valid when the model first uses a generated setter, computed getter, or state API. Initialize required inputs before using them in computations, for example with property initializers. The generator validates keys and emits metadata for `[ObservableCollection]`, `[Entity]`, `[EntityKey]`, and `[Transient]`.
 
-### Observable collections
+</details>
+
+<details>
+<summary>Observable collections</summary>
 
 `UiObservableCollection<T>` supports range inserts, removals and moves, nested updates, and synchronization by key. Each occurrence has its own entry ID, even when it contains the same item. `Synchronize(items, keySelector)` matches duplicates in their previous occurrence order. Replacing an item under the same key preserves its entry ID.
 
@@ -325,7 +389,10 @@ Bind a collection or view directly to a MAUI `CollectionView.ItemsSource`. The s
 
 On an observable model, declare `[ObservableCollection] public partial UiObservableCollection<MixerState> Mixers { get; }` to generate one collection per instance. Collection mutations publish their own revisions and can be observed through `BatchChanged`.
 
-### Entity identity
+</details>
+
+<details>
+<summary>Entity identity</summary>
 
 ```csharp
 using Laveyana.Maui.UI.State;
@@ -375,7 +442,10 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Window navigation service](docs/v1-navigation-service.md) connects device input, scope operations, bounded admission and window lifetime.
 
-### RAM transactions and persistence
+</details>
+
+<details>
+<summary>RAM transactions and persistence</summary>
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.
 
@@ -395,7 +465,12 @@ Observers can capture all committed states together with `context.Capture(() => 
 
 `IUiEntitySynchronizationTransport<TKey, TSnapshot>` defines exchange with a remote source. Applications supply their own storage and transport implementations.
 
-### Adaptive workspace
+Opt in to automatic tracking with `TrackObservableChanges`; use one saver per tracked store and inspect `FlushAndCloseAsync` before disposal. RAM commits are not crash-durable until acknowledged. See [automatic persistence](docs/v1-persistence-integration.md) and [shutdown](docs/v1-persistence-shutdown.md).
+
+</details>
+
+<details>
+<summary>Adaptive workspace</summary>
 
 Register the layout in `MauiProgram`.
 
@@ -413,7 +488,12 @@ Attach the registered `UiWorkspaceFactory` to a window with an empty `ContentPag
 
 Use `SetPage` for a profile override, title, or permanent slot visibility. `Reserve` hides the slot while keeping its space. `Collapse` detaches its frame. Existing view instances survive layout changes. Modal placements block pointer input to lower layers. The standard five-zone fallback positions regular notification exits on the left and compact operations on the right, with edge-aligned overlays when the outer rails cannot fit. Native window chrome continues to use its platform adapter.
 
-### Navigation scopes
+</details>
+
+<details>
+<summary>Navigation scopes</summary>
+
+For a workspace, prefer the window-managed service shown above. The following example demonstrates a standalone scope.
 
 Give each route a `UiPageKey<TParameters>` and create addresses with `key.At(parameters)`. Use immutable parameters for identity. A window, pane, or tab can own its own `UiNavigationScope`. `UiNavigationTabs` combines selection with independent child histories.
 
@@ -435,7 +515,12 @@ Connect a workspace content outlet with `UiWorkspaceNavigationPresenter`. Its fa
 
 `OpenForResultAsync` returns a result session with a `Completion` task. Temporary sessions leave the history cursor in place and close to the prior entry. Read the typed session from `UiNavigationEntry.GetResult<TResult>()` and complete it after the selection. Dismissing or closing the scope cancels outstanding results.
 
-### Page lifecycle and restoration
+</details>
+
+<details>
+<summary>Page lifecycle and restoration</summary>
+
+The following example uses a standalone scope. In a managed window, attach that scope to `workspace.UseNavigation` and let the workspace own shutdown.
 
 Use `UiPageLifecyclePresenter` with an empty workspace content outlet. Register a stable `UiPageDefinition` per page family and use `UiPageContext.Entry` to read the current address. Pass `workspace.Context.Scope.Stopping` to `UiNavigationScope` so closing the window also closes its navigation and outstanding page results.
 
@@ -456,7 +541,12 @@ Register observable subscriptions, timers, and animations with `TrackVisual` so 
 
 Implement `IUiPageRestorationTarget` on the view, view model, or state to restore scroll offsets, search, stable selection keys, and category as history entries reactivate. Resolve the saved keys against current data in `Restore`. `IUiPageSessionStore` provides an optional contract for app-encoded history and snapshots across application restarts.
 
-### Platform navigation input
+</details>
+
+<details>
+<summary>Platform navigation input</summary>
+
+Manual registration below is for a standalone router. Do not mix it with managed navigation registrations in the same window. In a managed workspace, give the service and platform adapters the same router.
 
 Create a `UiInputRouter` on the window dispatcher. Register the selected nested scope, the page scope, and the Home fallback. Keep each registration for the lifetime of its target. Back checks the modal, overlay, focused input, nested scope, page scope, workspace, Home, and platform in that order. Only `NotHandled` advances. Home uses the navigation guards for leaving the active pages.
 
@@ -478,7 +568,10 @@ On Android, create `UiAndroidInputAdapter` after the activity initializes and di
 
 Physical Back bindings with down/up events fire on release or turn into Home after a 600 ms hold, with one action per press. Android predictive Back exposes start, progress, commit, and cancellation through `PredictiveBackChanged`. Enable predictive Back in the application manifest to receive platform gesture progress. Use `SetSystemBackEnabled(false)` when Android should own Back and its system animation, for example when the app is at its root and no surface needs to handle Back.
 
-### Appearance and settings
+</details>
+
+<details>
+<summary>Appearance and settings</summary>
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
 
@@ -501,8 +594,7 @@ var settings = Ui.Settings()
 
 To restore saved settings, pass `UiThemePreferences.Load("example.ui")` to `themes.Attach`. Use a separate prefix for independent preference sets. Settings sections and tabs construct content on demand and retain the created view.
 
-<details>
-<summary>Typography, inputs and bindings</summary>
+#### Typography, inputs and bindings
 
 `UiTypography` defines roles for page/section titles, item titles, body, secondary text, captions, actions and numbers. It applies font attributes, wrapping and automatic system font scaling; line height and maximum lines are applied to labels. Override roles with a style provider. [`UiDesignTokens`](src/Laveyana.Maui.UI/Design/UiDesignTokens.cs) supplies factory defaults independently of typography.
 
@@ -521,7 +613,8 @@ typography.Apply(new Label { Text = "Document title" }, UiTextRole.ItemTitle);
 
 </details>
 
-### Virtualized lists
+<details>
+<summary>Virtualized lists</summary>
 
 `UiVirtualList<TItem, TRow>` realizes fixed-height rows and reuses their views as the viewport changes. Supply distinct non-null model instances, a row factory and a binding callback.
 
@@ -542,14 +635,14 @@ Use `SetItems` to replace the model snapshot and `Refresh` after mutating existi
 
 Set `ScrollAnchorKey` to keep the top visible item and its offset when inserting or reordering rows. `UiSwipeActions.Wrap` gives a row leading and trailing actions using MAUI's swipe view. Pass the same actions to `ShowMenu` for access by keyboard or pointer.
 
-<details>
-<summary>Virtualization contract</summary>
+#### Virtualization contract
 
 Scroll and size changes that leave the same rows visible do not rebind them. Explicit refreshes and replacements do. Reentrant refresh requests are coalesced, and pending model replacements are handled in a follow-up pass. Rows leaving the viewport are released, then pooled; shrinking the viewport bounds the unused pool. Unloading releases all active bindings and clears the pool. `RealizedCount` reports the number of attached rows. For variable-height content use MAUI `CollectionView`.
 
 </details>
 
-### List search and sorting
+<details>
+<summary>List search and sorting</summary>
 
 Register searchable fields and typed sort criteria with `UiListQueryBuilder<T>`. Build a snapshot when the underlying items change. Reuse it for successive queries and pass a cancellation token when the user types again. The caller owns the list, settings persistence, and translated menu text.
 
@@ -566,7 +659,10 @@ var rows = await search.ApplyAsync(
 
 `UiListActionBar` places the application-provided sort button, search settings button, query field, and optional edit button in that order. Bind query results to a virtualized list or a MAUI `CollectionView`.
 
-### Workspace overlays
+</details>
+
+<details>
+<summary>Workspace overlays</summary>
 
 Pass the window's `UiInputRouter` to `workspace.UseOverlays(input)`. Use `ShowMenu` for context menus and `Show` for custom popovers or modal content. Anchored views follow the viewport and scroll containers. Back and Escape close the top eligible overlay and restore focus. Set `DismissOnBack = false` for a dialog with explicit dismissal controls.
 
@@ -583,7 +679,10 @@ var dialog = overlays.Show(dialogContent, new() { IsModal = true, InitialFocus =
 
 For a custom host, place `UiOverlayBackdrop` below its stack. Call `SetOpen` when visibility changes and supply display ticks through `Advance`. Call `Finish` when display updates are suspended.
 
-### Notifications and display updates
+</details>
+
+<details>
+<summary>Notifications and display updates</summary>
 
 `workspace.UseNotifications()` enables split notification flow. Transient messages exit left. Jobs compact to the right, expand on completion, and then return to the rail with their result. In narrow windows the rail uses the opposite vertical edge while retaining its right alignment. Standalone hosts can enable the same behavior with `UiNotificationStyle.SplitNotificationFlow`.
 
@@ -601,7 +700,12 @@ job.Update("Processing documents", progress: 0.45);
 job.Complete("Import", "Completed", retain: true);
 ```
 
-### Workspace motion
+Use `TryShowNotification` when admission may fail, `TryAppendNotification` to accumulate related messages in one bounded card, and `TryTrackGroup` for a fixed group of jobs. `ShowNotification` throws if capacity refuses admission. See [notification policy](docs/v1-notification-capacity.md).
+
+</details>
+
+<details>
+<summary>Workspace motion</summary>
 
 Configure `workspace.UseAnimations()` before enabling the window's notification host to share its clock with overlays, page and section transitions, and display components. A view can request a local FPS limit with `TrackFrames`. When the window also has a limit, the lower one applies. The clock stops when the window is unavailable or the last subscriber suspends.
 
@@ -619,8 +723,7 @@ Attach a native composition source with `UiWindowsFrameLoop.Start` or `UiAndroid
 
 Use `UiAnimator` for standalone fade and translation. Frame limits cap callbacks. Observed cadence depends on the display and application workload.
 
-<details>
-<summary>Shared Android frame source</summary>
+#### Shared Android frame source
 
 ```csharp
 using Laveyana.Maui.UI.Animation;
@@ -642,12 +745,12 @@ The example assumes an existing `GraphicsView` and an Android UI thread. In a re
 
 </details>
 
-### Platform integration
+<details>
+<summary>Platform integration</summary>
 
 Windows provides a configurable caption, native drag regions, tabs, window buttons and fullscreen behavior. Android provides [`UiAndroidWindow`](src/Laveyana.Maui.UI.Android/Windowing/UiAndroidWindow.cs) for system bars and show-when-locked behavior, alongside the display callback and screen monitor. Use these APIs only in the relevant target.
 
-<details>
-<summary>Windows window chrome</summary>
+#### Windows window chrome
 
 ```csharp
 #if WINDOWS
@@ -673,11 +776,22 @@ Keep the returned `UiWindowsChrome` instance with the window. `Attach` may retur
 
 ## Lifecycle and limitations
 
+- UI views, themes and visual subscriptions belong to their UI owner; generated state and collections enforce their construction owner. Use committed snapshots for background work.
+- A scope owns its children and services. Cancel owned work and join it from outside callbacks. Callbacks that shutdown depends on must use `RequestStop` instead of awaiting their own disposal.
+- Use window-managed navigation for one command stream per window. Pages and retained components have explicit ownership; hidden visual activity suspends.
+- RAM transactions are not durable storage. The app supplies persistence and transport; automatic computed dependencies on collection membership and nested state are not implemented. See [release readiness](docs/v1-release-readiness.md).
+- Frame-rate limits cap update callbacks, not presented FPS. Windows/Android native behavior needs device checks; Apple targets use portable components without dedicated native adapters.
+
+<details>
+<summary>UI ownership, localization and display limits</summary>
+
 - UI objects, theme resources, frame subscriptions and platform callbacks belong to their owning UI thread. The toolkit does not provide general-purpose thread synchronization.
 - Dispose a theme manager when its owner ends, notification hosts with their containers, and frame schedulers/subscriptions when visual updates are no longer needed. The last scheduler subscription releases the source; callbacks may remove themselves.
 - A frame-rate limit controls requested updates, not the actual display refresh rate or presented FPS. `UiVisibilityState` represents render availability; the application supplies lifecycle changes. On Android, `UiAndroidScreenMonitor` connects Activity and screen events.
 - The core is portable; the Windows and Android adapters are not available on Apple targets. Compile checks do not replace device testing of layout, input, accessibility and native window behavior.
 - Some built-in labels and accessibility descriptions are currently in Russian; not all controls expose localization overrides. Fixed-height lists need appropriate row sizing at large system text scales.
+
+</details>
 
 <details>
 <summary>Android lifecycle and screen behavior</summary>
@@ -687,7 +801,6 @@ Own one screen monitor per Activity: `Start` in OnStart, `SetResumed(true/false)
 </details>
 
 ## Repository and extension points
-
 
 ```text
 src/
@@ -709,6 +822,10 @@ tools/
 
 The `src/` projects contain the public libraries; `examples/` contains an independent Android showcase; `tests/` contains portable tests and platform compilation consumers. Documentation and verification scripts live in `docs/`, `tools/` and `.github/workflows/`.
 
+
+<details>
+<summary>Where to change implementation and add regression tests</summary>
+
 | Change | Start with | Related tests |
 | --- | --- | --- |
 | Theme or palette | [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs) | [`ThemeAndNumberTests`](tests/Laveyana.Maui.UI.Tests/ThemeAndNumberTests.cs), [`VisibilityAndPaletteTests`](tests/Laveyana.Maui.UI.Tests/VisibilityAndPaletteTests.cs) |
@@ -716,6 +833,17 @@ The `src/` projects contain the public libraries; `examples/` contains an indepe
 | List reuse or geometry | [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiVirtualListMath`](src/Laveyana.Maui.UI/Layout/UiVirtualListMath.cs) | [`VirtualListTests`](tests/Laveyana.Maui.UI.Tests/VirtualListTests.cs), [`GeometryTests`](tests/Laveyana.Maui.UI.Tests/GeometryTests.cs) |
 | Frame delivery or cadence | [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDisplayFrameClock`](src/Laveyana.Maui.UI/Animation/UiDisplayFrameClock.cs) | [`FrameSchedulerTests`](tests/Laveyana.Maui.UI.Tests/FrameSchedulerTests.cs), [`SharedDisplayTests`](tests/Laveyana.Maui.UI.Tests/SharedDisplayTests.cs) |
 | Platform chrome or screen behavior | [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) | [Smoke](tests/Laveyana.Maui.UI.Smoke) |
+| Core and jobs | [`UiScope`](src/Laveyana.Maui.UI/Core/UiScope.cs), [`UiJobScheduler`](src/Laveyana.Maui.UI/Scheduling/UiJobScheduler.cs), [`UiResourceCoordinator`](src/Laveyana.Maui.UI/Resources/UiResourceCoordinator.cs) | [`UiScopeTests`](tests/Laveyana.Maui.UI.Core.Tests/UiScopeTests.cs) |
+| State and collections | [`UiStateOwner`](src/Laveyana.Maui.UI/State/UiStateOwner.cs), [`UiObservableCollection`](src/Laveyana.Maui.UI/State/Collections/UiObservableCollection.cs), [`UiCollectionView`](src/Laveyana.Maui.UI/State/Collections/UiCollectionView.cs) | [`ObservableCollectionViewTests`](tests/Laveyana.Maui.UI.Core.Tests/ObservableCollectionViewTests.cs) |
+| Entities and persistence | [`UiRamContext`](src/Laveyana.Maui.UI/State/Transactions/UiRamContext.cs), [`EntityStore`](src/Laveyana.Maui.UI/State/Entities/EntityStore.cs), [`UiQueuedEntitySaver`](src/Laveyana.Maui.UI/State/Persistence/UiQueuedEntitySaver.cs) | [`QueuedEntitySaverTests`](tests/Laveyana.Maui.UI.Core.Tests/QueuedEntitySaverTests.cs) |
+| Workspace and pages | [`UiWorkspaceBuilder`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceBuilder.cs), [`UiWorkspaceWindow`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceWindow.cs), [`UiPageLifecyclePresenter`](src/Laveyana.Maui.UI/Navigation/Lifecycle/UiPageLifecyclePresenter.cs) | [`WorkspaceIntegrationTests`](tests/Laveyana.Maui.UI.Tests/WorkspaceIntegrationTests.cs) |
+| Navigation and input | [`UiNavigationService`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationService.cs), [`UiNavigationScope`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationScope.cs), [`UiInputRouter`](src/Laveyana.Maui.UI/Input/UiInputRouter.cs) | [`NavigationServiceTests`](tests/Laveyana.Maui.UI.Core.Tests/NavigationServiceTests.cs) |
+| Overlays and notifications | [`UiOverlayHost`](src/Laveyana.Maui.UI/Overlays/UiOverlayHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs), [`UiJobNotificationAdapter`](src/Laveyana.Maui.UI/Notifications/UiJobNotificationAdapter.cs) | [`JobNotificationTests`](tests/Laveyana.Maui.UI.Tests/JobNotificationTests.cs) |
+| Design and controls | [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs) | [`ThemeAndNumberTests`](tests/Laveyana.Maui.UI.Tests/ThemeAndNumberTests.cs) |
+| Rendering and diagnostics | [`UiAnimationCoordinator`](src/Laveyana.Maui.UI/Animation/UiAnimationCoordinator.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDiagnosticBuffer`](src/Laveyana.Maui.UI/Core/UiDiagnosticBuffer.cs) | [`AnimationCoordinatorTests`](tests/Laveyana.Maui.UI.Tests/AnimationCoordinatorTests.cs) |
+| Source generation | [`ObservableGenerator`](src/Laveyana.Maui.UI.Generators/ObservableGenerator.cs) | [`ObservableGeneratorTests`](tests/Laveyana.Maui.UI.Generators.Tests/ObservableGeneratorTests.cs) |
+
+</details>
 
 ## Testing and contributing
 
@@ -729,10 +857,10 @@ dotnet test tests/Laveyana.Maui.UI.Generators.Tests/Laveyana.Maui.UI.Generators.
 
 | Project | Scope |
 | --- | --- |
-| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Typed keys, scope isolation and shutdown, dispatch and controlled time. Compiles the Core sources without MAUI dependencies. |
+| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Portable Core, scopes, jobs, state, transactions, persistence and navigation; no MAUI workloads required. |
 | [Laveyana.Maui.UI.Generators.Tests](tests/Laveyana.Maui.UI.Generators.Tests) | Roslyn compilation, diagnostics, inheritance across assemblies and incremental reuse. |
 | [Laveyana.Maui.UI.ObservablePackage.Smoke](tests/Laveyana.Maui.UI.ObservablePackage.Smoke) | Standalone NuGet consumer. Run `bash tools/verify_observable_package.sh` on Linux x64 with the .NET 10 NativeAOT toolchain to exercise the managed, trimmed, and native binaries. |
-| [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Theme and contrast calculation, ranges, geometry, typography, virtualization and frame subscription invariants. |
+| [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Controls, themes, workspace, page retention, overlays, notifications, input and frame delivery. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | MAUI consumer compilation against the core and the relevant platform adapter; requires the corresponding workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Android example with 100–50,000 rows, notifications, a color picker and two independently limited frame subscriptions. |
 
@@ -755,6 +883,11 @@ Issues and pull requests are welcome. Include the platform, SDK and package vers
 
 ## Documentation and license
 
+Project license: [MIT](LICENSE). Open the guides for deeper reference.
+
+<details>
+<summary>Documentation index</summary>
+
 - [V1 baseline (Russian)](docs/v1-baseline.ru.md)
 - [Frame scheduler and lists](docs/frame-scheduler-and-lists.md)
 - [Shared display controls](docs/shared-display-controls.md)
@@ -762,5 +895,26 @@ Issues and pull requests are welcome. Include the platform, SDK and package vers
 - [Windows integration (Russian)](docs/windowing.ru.md)
 - [Versioning (Russian)](docs/versioning.ru.md)
 - [Publishing (Russian)](docs/publishing.ru.md)
+- [Migration](docs/migration.ru.md)
+- [Workspace integration](docs/v1-integration.md)
+- [Window navigation service](docs/v1-navigation-service.md)
+- [State ownership](docs/v1-state-ownership.md)
+- [Automatic persistence](docs/v1-persistence-integration.md)
+- [Persistence shutdown](docs/v1-persistence-shutdown.md)
+- [Workspace page sections](docs/v1-workspace-lifecycle.md)
+- [Overlay reliability](docs/v1-overlay-reliability.md)
+- [Notification limits and grouping](docs/v1-notification-capacity.md)
+- [Device verification](docs/v1-stress-device-verification.md)
+- [Release readiness](docs/v1-release-readiness.md)
+- [V1 audit (Russian)](docs/v1-audit.ru.md)
+
+</details>
+
+<details>
+<summary>Dependencies and redistribution notices</summary>
 
 Laveyana.Maui.UI is distributed under the [MIT License](LICENSE), copyright © 2026 ivmu5. The main external dependency is [Microsoft.Maui.Controls](https://www.nuget.org/packages/Microsoft.Maui.Controls/10.0.120) ([.NET MAUI license](https://github.com/dotnet/maui/blob/main/LICENSE.TXT), MIT). The Windows adapter uses WinUI / Windows App SDK through the platform workload; the [Windows App SDK source license](https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE) is MIT, while distributed SDK components have their own applicable terms. The Android adapter uses AndroidX Core through the workload; [Xamarin.AndroidX.Core](https://www.nuget.org/packages/Xamarin.AndroidX.Core/) bindings are MIT and the upstream AndroidX library is Apache-2.0. Preserve applicable copyright, license and NOTICE materials when redistributing third-party components. Test-only dependencies are not direct dependencies of the published library packages.
+
+[Microsoft.Extensions.DependencyInjection.Abstractions 10.0.0](https://www.nuget.org/packages/Microsoft.Extensions.DependencyInjection.Abstractions/10.0.0) (MIT) supplies the DI contracts. [Microsoft.CodeAnalysis.CSharp 5.0.0](https://www.nuget.org/packages/Microsoft.CodeAnalysis.CSharp/5.0.0) (MIT) is a private build dependency of the packaged generator; Roslyn itself is supplied by the compiler host.
+
+</details>

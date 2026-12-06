@@ -2,9 +2,9 @@
 
 [English](README.md) | Русский
 
-Переиспользуемые компоненты, средства оформления и платформенные интеграции для .NET MAUI 10.
+Переиспользуемая инфраструктура приложений, нативные контролы и платформенная интеграция для .NET MAUI 10.
 
-Laveyana.Maui.UI — библиотека на C#, построенная на штатных элементах MAUI. Она позволяет приложениям использовать общие темы, типографику, настройки, компоновку и механизмы визуальных обновлений, сохраняя собственную навигацию, данные и предметную логику. Платформонезависимое ядро можно использовать отдельно от дополнительных пакетов Windows и Android.
+Laveyana.Maui.UI объединяет области приложения, наблюдаемое состояние, фоновые задания и адаптивную навигацию окна с компонуемыми представлениями MAUI. Используйте Workspace целиком или отдельные компоненты; бизнес-правила, долговременное хранение и интеграцию жизненного цикла определяет приложение.
 
 [NuGet](https://www.nuget.org/packages/Laveyana.Maui.UI/) · [Релизы](https://github.com/ivmu5/Laveyana.Maui.UI/releases) · [CI](https://github.com/ivmu5/Laveyana.Maui.UI/actions/workflows/verify.yml) · [MIT](LICENSE)
 
@@ -12,12 +12,11 @@ Laveyana.Maui.UI — библиотека на C#, построенная на �
 
 ## Возможности
 
-- Создавайте интерфейс на C# с помощью компонуемых фабрик, Fluent-расширений и стандартных привязок MAUI.
-- Используйте семантические цвета, системную, светлую, тёмную и AMOLED-темы, собственные палитры и единые роли текста.
-- Создавайте панели настроек, ленивые разделы и вкладки, числовые поля, HSV-пикеры и редакторы оформления.
-- Компонуйте адаптивные сетки карточек и виртуализированные списки фиксированной высоты; используйте общие расчёты деревьев, панелей, свайпов и расположения всплывающих элементов.
-- Показывайте внутриприкладные уведомления с прогрессом, действиями и компактными состояниями; координируйте анимации и кадровые подписки.
-- Подключайте пользовательский заголовок WinUI или API экрана, системных панелей и кадровых событий Android при необходимости.
+- Создавайте нативные контролы, темы, настройки и адаптивные компоновки.
+- Стройте многооконные Workspace с областями навигации, сохранением страниц, оверлеями и платформенным вводом.
+- Генерируйте наблюдаемые модели; управляйте коллекциями, идентичностью сущностей и RAM-транзакциями.
+- Координируйте фоновые задания, бюджеты ресурсов, очереди сохранения и уведомления о прогрессе.
+- Используйте общие кадровые события, приостанавливайте скрытую отрисовку и собирайте необязательную локальную диагностику.
 
 ## Установка
 
@@ -95,6 +94,11 @@ public partial class App : Application
 }
 ```
 
+Для навигации и компоновки в области окна см. [руководство по сервису навигации](docs/v1-navigation-service.md).
+
+<details>
+<summary>Самостоятельные контролы и темы окна</summary>
+
 Вызовите `workspace.UseTheme(settings)`, чтобы задать цвета и типографику одного окна. В `FontFamily` можно передать имя зарегистрированного шрифта MAUI, а `TextScale` применяется вместе с системным масштабированием. Меню и уведомления используют те же ресурсы. Фабрики [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs) возвращают представления MAUI. `Ui.Text(title, UiTextRole.SectionTitle)` использует размер своей роли. Для собственных представлений можно применять [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) напрямую.
 
 ```csharp
@@ -115,28 +119,35 @@ grid.SetCards([card, Ui.Card(Ui.Text("Recent documents"))]);
 
 Назначьте полученную сетку содержимым страницы или добавьте в существующую компоновку. DI необязателен для самостоятельных компонентов и геометрических утилит; он не требуется для использования всей библиотеки.
 
-## Архитектура
+</details>
 
+## Архитектура
 
 ```text
 MAUI application
   |-- Laveyana.Maui.UI
-  |     |-- Themes / Design / Fluent / Controls
-  |     |-- Layout / Settings / Navigation / Notifications
-  |     `-- Animation / Display / Graphics / Input
-  |-- Laveyana.Maui.UI.Windows --> core + WinUI
-  `-- Laveyana.Maui.UI.Android --> core + Android
+  |     |-- Core / Resources / Scheduling
+  |     |-- State / Collections / Entities / Persistence
+  |     |-- Windowing / Navigation / Input / Overlays
+  |     `-- Themes / Controls / Notifications / Animation
+  |-- Laveyana.Maui.UI.Windows --> Laveyana.Maui.UI
+  `-- Laveyana.Maui.UI.Android --> Laveyana.Maui.UI
+
+Laveyana.Maui.UI.Generators --> analyzers/dotnet/cs/
 ```
 
-Оба платформенных пакета зависят от ядра, но не наоборот. Граф зависимостей не содержит сборок конкретных приложений, базы данных или обязательного слоя хранения.
+Необязательные нативные адаптеры зависят от переносимого пакета. Генератор Roslyn поставляется в основном пакете как анализатор, а не как четвёртый NuGet-пакет. Хранение и бизнес-логика остаются ответственностью приложения.
 
-| Подсистема | Ответственность и точки входа |
-| --- | --- |
-| Оформление и темы | Расчёт семантических цветов и публикация ресурсов MAUI; независимая от темы типографика: [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) |
-| Компоновка и ввод | Компоновка стандартных представлений и адаптация размещения: [`UiAdaptiveGrid`](src/Laveyana.Maui.UI/Layout/UiAdaptiveGrid.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiFluentExtensions`](src/Laveyana.Maui.UI/Fluent/UiFluentExtensions.cs) |
-| Настройки и обратная связь | Хранение локального состояния представлений и передача изменений приложению: [`UiSettingsPanel`](src/Laveyana.Maui.UI/Settings/UiSettingsPanel.cs), [`UiTabHost`](src/Laveyana.Maui.UI/Navigation/UiTabHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs) |
-| Анимации и дисплей | Конечные анимации представлений и общие кадровые события: [`UiAnimator`](src/Laveyana.Maui.UI/Animation/UiMotion.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiVisibilityState`](src/Laveyana.Maui.UI/Display/UiVisibilityState.cs) |
-| Платформенные адаптеры | Доступ к нативному окну и дисплею: [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidFrameLoop`](src/Laveyana.Maui.UI.Android/Display/UiAndroidFrameLoop.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) |
+| Подсистема | Ответственность | Точки входа |
+| --- | --- | --- |
+| Core и задания | Области владеют сервисами и отменой; задания запрашивают кооперативные разрешения на ресурсы. | [`UiScope`](src/Laveyana.Maui.UI/Core/UiScope.cs), [`UiJobScheduler`](src/Laveyana.Maui.UI/Scheduling/UiJobScheduler.cs), [`UiResourceCoordinator`](src/Laveyana.Maui.UI/Resources/UiResourceCoordinator.cs) |
+| Состояние и коллекции | Генерируемые модели публикуют ревизии в контексте владельца; коллекции предоставляют инкрементальные проекции. | [`UiStateOwner`](src/Laveyana.Maui.UI/State/UiStateOwner.cs), [`UiObservableCollection`](src/Laveyana.Maui.UI/State/Collections/UiObservableCollection.cs), [`UiCollectionView`](src/Laveyana.Maui.UI/State/Collections/UiCollectionView.cs) |
+| Сущности и хранение | RAM-транзакции согласуют изменения моделей; хранилище и очередь сохранения учитывают изменённые сущности и подтверждения. | [`UiRamContext`](src/Laveyana.Maui.UI/State/Transactions/UiRamContext.cs), [`EntityStore`](src/Laveyana.Maui.UI/State/Entities/EntityStore.cs), [`UiQueuedEntitySaver`](src/Laveyana.Maui.UI/State/Persistence/UiQueuedEntitySaver.cs) |
+| Рабочая область и страницы | Профили окна размещают типизированные секции; презентер управляет компонентами и секциями страниц. | [`UiWorkspaceBuilder`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceBuilder.cs), [`UiWorkspaceWindow`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceWindow.cs), [`UiPageLifecyclePresenter`](src/Laveyana.Maui.UI/Navigation/Lifecycle/UiPageLifecyclePresenter.cs) |
+| Навигация и ввод | Сервис окна последовательно исполняет управляемые команды областей и маршрутизатора ввода. | [`UiNavigationService`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationService.cs), [`UiNavigationScope`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationScope.cs), [`UiInputRouter`](src/Laveyana.Maui.UI/Input/UiInputRouter.cs) |
+| Оверлеи и уведомления | Хосты окна отображают меню, диалоги и ограниченное число карточек заданий и сообщений. | [`UiOverlayHost`](src/Laveyana.Maui.UI/Overlays/UiOverlayHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs), [`UiJobNotificationAdapter`](src/Laveyana.Maui.UI/Notifications/UiJobNotificationAdapter.cs) |
+| Оформление и контролы | Темы и типографика настраивают нативные представления; контролы и компоновки объединяют их. | [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs) |
+| Отрисовка и диагностика | Общий источник кадров учитывает доступность представлений; диагностика хранит ограниченный набор локальных измерений. | [`UiAnimationCoordinator`](src/Laveyana.Maui.UI/Animation/UiAnimationCoordinator.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDiagnosticBuffer`](src/Laveyana.Maui.UI/Core/UiDiagnosticBuffer.cs) |
 
 <details>
 <summary>Основные потоки выполнения</summary>
@@ -155,11 +166,52 @@ UiFrameScheduler.Subscribe -> source factory -> Tick
 
 Менеджер ресурсов пересчитывает цвета из настроек и запрошенной системной темы. Список хранит снимок ссылок на модели и реализует только видимую область с запасом. Планировщик не рисует представления сам: он передаёт прошедшее время в секундах обработчикам приложения.
 
+Управляемая навигация проходит через `UiNavigationService` к презентеру; отмена до публикации восстанавливает прежнее представление и историю. Задания получают кооперативные разрешения у `UiResourceCoordinator`. Подключённая по выбору очередь сохранения отправляет отделённые снимки провайдеру приложения и очищает соответствующие dirty tickets. См. контракты [навигации](docs/v1-navigation-service.md) и [сохранения](docs/v1-persistence-integration.md).
+
+</details>
+
+<details>
+<summary>Компоненты UI и платформ</summary>
+
+| Подсистема | Ответственность и точки входа |
+| --- | --- |
+| Оформление и темы | Расчёт семантических цветов и публикация ресурсов MAUI; независимая от темы типографика: [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`UiTypography`](src/Laveyana.Maui.UI/Design/UiTypography.cs) |
+| Компоновка и ввод | Компоновка стандартных представлений и адаптация размещения: [`UiAdaptiveGrid`](src/Laveyana.Maui.UI/Layout/UiAdaptiveGrid.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiFluentExtensions`](src/Laveyana.Maui.UI/Fluent/UiFluentExtensions.cs) |
+| Настройки и обратная связь | Хранение локального состояния представлений и передача изменений приложению: [`UiSettingsPanel`](src/Laveyana.Maui.UI/Settings/UiSettingsPanel.cs), [`UiTabHost`](src/Laveyana.Maui.UI/Navigation/UiTabHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs) |
+| Анимации и дисплей | Конечные анимации представлений и общие кадровые события: [`UiAnimator`](src/Laveyana.Maui.UI/Animation/UiMotion.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiVisibilityState`](src/Laveyana.Maui.UI/Display/UiVisibilityState.cs) |
+| Платформенные адаптеры | Доступ к нативному окну и дисплею: [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidFrameLoop`](src/Laveyana.Maui.UI.Android/Display/UiAndroidFrameLoop.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) |
+
 </details>
 
 ## Публичный API
 
-### Core
+В быстром старте показаны регистрация и подключение темы. Раскройте нужную тему для примеров API и контрактов жизненного цикла. Сквозной пример приведён в [руководстве Showcase](docs/v1-integration.md).
+
+<details>
+<summary>Управляемая навигация окна</summary>
+
+При наличии Workspace, диспетчера, презентера и адресов страниц приложения подключите корневую область к сервису окна. Команды приложения и нативного ввода используют одну ограниченную очередь. Не ожидайте новую команду внутри выполняющегося обработчика навигации; используйте `TryDeferNavigate` для поддерживаемого последующего перехода или `RequestStop` для остановки без ожидания.
+
+```csharp
+var input = new UiInputRouter(dispatcher);
+var root = new UiNavigationScope(presenter, new()
+{
+    StartPage = AppPages.Player,
+    HomePage = AppPages.Player,
+    HistoryLimit = 50
+});
+var navigation = workspace.UseNavigation(root, input, new() { Capacity = 64 });
+var overlays = workspace.UseOverlays();
+await navigation.Root.StartAsync();
+await navigation.BackAsync();
+```
+
+См. [сервис навигации](docs/v1-navigation-service.md) для fluent-конфигурации и вложенных областей.
+
+</details>
+
+<details>
+<summary>Core</summary>
 
 `UiKey<T>` определяет ключ по типу значения и имени с учётом регистра. `UiLifetime` даёт токен отмены для работы одного компонента или сервиса. При закрытии отправляется сигнал отмены и завершаются зарегистрированные обработчики. Завершение самих асинхронных задач ожидает их владелец.
 
@@ -228,7 +280,10 @@ var result = UiResult<int>.Success(maximum);
 
 Чтобы принимать события `UiDiagnosticEvent` из `UiDiagnostics.TryWrite`, зарегистрируйте `IUiDiagnosticSink` в контейнере. События получают метку времени от `TimeProvider` хоста. По умолчанию создание событий отключено. Указывайте стабильные имена подсистем и событий и передавайте данные, необходимые для диагностики.
 
-### Координатор ресурсов
+</details>
+
+<details>
+<summary>Координатор ресурсов</summary>
 
 Используйте координатор из области приложения для всех задач, которые делят общий бюджет. Разрешение учитывает CPU, чтение и запись до вызова `Dispose()`.
 
@@ -246,7 +301,10 @@ int workers = lease.Granted.Cpu;
 
 Запросы получают все обязательные ресурсы вместе. Приоритет растёт со временем ожидания, а при равном приоритете первым идёт старший запрос. Пока он ждёт освобождения нужных ресурсов, могут работать независимые запросы и критичные задачи в пределах резерва. `UpdateProfile` сразу меняет условия выдачи новых разрешений. Действующие разрешения сохраняются до освобождения. При заполненной очереди вызывающий код получает ошибку. `GetUsage()` показывает занятые ресурсы и длину очереди.
 
-### Система заданий
+</details>
+
+<details>
+<summary>Система заданий</summary>
 
 Подключите `AddLaveyanaJobs()` после регистрации координатора ресурсов. Получите `UiJobScheduler` из области приложения и создайте `UiJobGroup` для каждого владельца фоновой работы.
 
@@ -272,7 +330,10 @@ var result = await job.WaitAsync();
 
 [Оптимизация ресурсов (S04)](docs/v1-resource-optimization.md) описывает кооперативное перераспределение, управляемый параллелизм и изменение приоритетов.
 
-### Runtime наблюдаемого состояния
+</details>
+
+<details>
+<summary>Runtime наблюдаемого состояния</summary>
 
 `IObservableState` даёт стандартные уведомления о свойствах, пакетные изменения и снимки зафиксированных ревизий. Изменяйте состояние в контексте владельца. Для фонового чтения используйте зафиксированный снимок. Вычисляемые свойства обновляются в порядке зависимостей. Если значение осталось прежним, ревизия сохраняется.
 
@@ -304,7 +365,10 @@ public sealed partial class MixerState
 
 Наблюдаемые свойства поддерживают инициализаторы и ограничения доступа к setter. Методу вычисления нужен тот же тип результата с учётом nullable-аннотаций. Используйте вычисления без побочных эффектов и подготовьте зависимости до первого вызова наблюдаемого setter, вычисляемого getter или API состояния. Для обязательных исходных значений подходят инициализаторы свойств. Генератор проверяет ключи сущностей и описывает маркеры `[ObservableCollection]`, `[Entity]`, `[EntityKey]` и `[Transient]` в метаданных.
 
-### Наблюдаемые коллекции
+</details>
+
+<details>
+<summary>Наблюдаемые коллекции</summary>
 
 `UiObservableCollection<T>` поддерживает вставку, удаление и перемещение диапазонов, вложенные пакеты изменений и синхронизацию по ключу. У каждой записи свой идентификатор, даже если несколько записей содержат один и тот же объект. `Synchronize(items, keySelector)` сопоставляет дубликаты в прежнем порядке их появления. Замена объекта с тем же ключом сохраняет идентификатор записи.
 
@@ -325,7 +389,10 @@ using var audible = new UiCollectionView<MixerState>(mixers, new()
 
 В наблюдаемой модели объявите `[ObservableCollection] public partial UiObservableCollection<MixerState> Mixers { get; }`, чтобы генератор создал коллекцию для каждого экземпляра. У изменений коллекции собственные ревизии и событие `BatchChanged`.
 
-### Идентичность сущностей
+</details>
+
+<details>
+<summary>Идентичность сущностей</summary>
 
 ```csharp
 using Laveyana.Maui.UI.State;
@@ -375,7 +442,10 @@ public sealed partial class TrackState
 
 [Навигационная система окна](docs/v1-navigation-service.md) объединяет ввод, операции областей, ограниченную очередь и жизненный цикл окна.
 
-### RAM-транзакции и хранение
+</details>
+
+<details>
+<summary>RAM-транзакции и хранение</summary>
 
 Используйте один `UiRamContext` в контексте владельца моделей и коллекций. Значения модели стадируются по типизированным ключам, коллекции редактируются в отдельных черновиках. Перед публикацией контекст сверяет ревизии и проверяет инварианты.
 
@@ -395,7 +465,12 @@ var result = edit.Set(track, TrackState.ObservableKeys.Title, "New title")
 
 `IUiEntitySynchronizationTransport<TKey, TSnapshot>` задаёт контракт обмена с удалённым источником. Реализации хранения и транспорта предоставляют приложения.
 
-### Адаптивный Workspace
+Включайте автоматическое отслеживание через `TrackObservableChanges`; используйте одну очередь сохранения на отслеживаемое хранилище и проверяйте результат `FlushAndCloseAsync` до освобождения ресурсов. RAM-фиксация не гарантирует сохранность при аварии до подтверждения записи. См. [автоматическое сохранение](docs/v1-persistence-integration.md) и [завершение](docs/v1-persistence-shutdown.md).
+
+</details>
+
+<details>
+<summary>Адаптивный Workspace</summary>
 
 Зарегистрируйте раскладку в `MauiProgram`.
 
@@ -413,7 +488,12 @@ builder.UseLaveyanaWorkspace(workspace => workspace
 
 Через `SetPage` можно задать профиль, заголовок и видимость постоянных слотов. `Reserve` скрывает слот с сохранением места. `Collapse` убирает его из раскладки. При смене профиля сохраняются экземпляры представлений. Модальный слой блокирует указатель для нижних слоёв. В пятизонном профиле обычные уведомления уходят влево, а компактные операции вправо. При нехватке места внешние зоны становятся оверлеями у краёв. Нативный заголовок по-прежнему обслуживается платформенным адаптером.
 
-### Области навигации
+</details>
+
+<details>
+<summary>Области навигации</summary>
+
+Для Workspace предпочтителен управляемый сервис окна из примера выше. Следующий пример показывает самостоятельную область.
 
 Задайте маршруту `UiPageKey<TParameters>` и создавайте адрес через `key.At(parameters)`. Для идентичности используйте неизменяемые параметры. У окна, панели или вкладки может быть своя `UiNavigationScope`. `UiNavigationTabs` объединяет выбор вкладки с независимыми дочерними историями.
 
@@ -435,7 +515,12 @@ await navigation.NavigateAsync(track.At(trackId));
 
 `OpenForResultAsync` возвращает сессию с задачей `Completion`. Временная сессия сохраняет курсор истории и возвращает к прежней записи. Типизированная сессия доступна через `UiNavigationEntry.GetResult<TResult>()`. Завершите её после выбора. Закрытие страницы или области отменяет оставшиеся результаты.
 
-### Жизненный цикл и восстановление страниц
+</details>
+
+<details>
+<summary>Жизненный цикл и восстановление страниц</summary>
+
+Следующий пример использует самостоятельную область. В управляемом окне подключите её через `workspace.UseNavigation` и передайте Workspace ответственность за завершение.
 
 Подключите `UiPageLifecyclePresenter` к пустому контейнеру контента Workspace. Используйте один экземпляр `UiPageDefinition` для семейства страниц и читайте текущий адрес из `UiPageContext.Entry`. Передайте `workspace.Context.Scope.Stopping` в `UiNavigationScope`, чтобы при закрытии окна завершались навигация и ожидание результатов страниц.
 
@@ -456,7 +541,12 @@ await using var navigation = new UiNavigationScope(presenter, new() { Mode = UiN
 
 Реализуйте `IUiPageRestorationTarget` у представления, модели представления или состояния, чтобы при возврате к записи истории восстановить прокрутку, поиск, выделение и активную категорию. В `Restore` сопоставьте сохранённые ключи с текущими данными. Для сохранения истории и снимков между запусками доступен опциональный контракт `IUiPageSessionStore`.
 
-### Навигация с мыши, клавиатуры и системных жестов
+</details>
+
+<details>
+<summary>Навигация с мыши, клавиатуры и системных жестов</summary>
+
+Ручная регистрация ниже относится к самостоятельному маршрутизатору. Не смешивайте её с управляемой навигацией одного окна. В управляемом Workspace передавайте сервису и адаптерам один маршрутизатор.
 
 Создайте `UiInputRouter` на диспетчере окна. Зарегистрируйте выбранную вложенную область, область страницы и действие Home. Храните каждую регистрацию, пока активен её обработчик. Back проверяет модальную панель, оверлей, активный ввод, вложенную область, область страницы, Workspace, Home и платформу в этом порядке. Цепочка продолжается только после `NotHandled`. При переходе на Home действуют проверки выхода с открытых страниц.
 
@@ -478,7 +568,10 @@ workspaceBuilder.View(UiWorkspaceSlots.Header, _ => new UiNavigationBar(input));
 
 Короткое нажатие аппаратной кнопки Back с событиями down/up срабатывает при отпускании. Удержание 600 мс вызывает Home один раз. Android сообщает о начале, ходе, подтверждении и отмене предиктивного жеста через `PredictiveBackChanged`. Для получения прогресса включите Predictive Back в манифесте приложения. Через `SetSystemBackEnabled(false)` можно передать системе Back и её анимацию, например на корневой странице без активных обработчиков.
 
-### Оформление и настройки
+</details>
+
+<details>
+<summary>Оформление и настройки</summary>
 
 Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
 
@@ -501,8 +594,7 @@ var settings = Ui.Settings()
 
 Для восстановления сохранённых настроек передайте `UiThemePreferences.Load("example.ui")` в `themes.Attach`. Используйте отдельный префикс для независимых наборов настроек. Разделы настроек и вкладки создают содержимое по запросу и сохраняют созданное представление.
 
-<details>
-<summary>Типографика, ввод и привязки</summary>
+#### Типографика, ввод и привязки
 
 `UiTypography` определяет роли заголовков страниц/разделов, названий объектов, основного и второстепенного текста, подписей, действий и чисел. Он применяет параметры шрифта, переносы и системное масштабирование; высота и максимальное количество строк задаются для надписей. Переопределяйте роли через поставщик стилей. [`UiDesignTokens`](src/Laveyana.Maui.UI/Design/UiDesignTokens.cs) задаёт значения фабрик независимо от типографики.
 
@@ -521,7 +613,8 @@ typography.Apply(new Label { Text = "Document title" }, UiTextRole.ItemTitle);
 
 </details>
 
-### Виртуализированные списки
+<details>
+<summary>Виртуализированные списки</summary>
 
 `UiVirtualList<TItem, TRow>` реализует строки фиксированной высоты и переиспользует их представления при изменении видимой области. Передайте отдельные ненулевые экземпляры моделей, фабрику строки и обработчик привязки.
 
@@ -542,14 +635,14 @@ sealed record DocumentRow(string Title);
 
 Задайте `ScrollAnchorKey`, чтобы сохранить верхнюю видимую строку и её смещение при вставке и перестановке элементов. `UiSwipeActions.Wrap` добавляет к строке действия с обеих сторон через MAUI SwipeView. Те же действия можно передать в `ShowMenu` для управления клавиатурой и мышью.
 
-<details>
-<summary>Контракт виртуализации</summary>
+#### Контракт виртуализации
 
 Прокрутка и изменение размера, оставляющие те же строки видимыми, не повторяют привязку. Явное обновление и замена моделей выполняют её. Повторные запросы обновления внутри обработчика объединяются, ожидающая замена моделей применяется в следующем проходе. Строки за пределами видимой области освобождаются и помещаются в пул; при уменьшении области размер свободного пула ограничивается. Выгрузка освобождает активные привязки и очищает пул. `RealizedCount` показывает число прикреплённых строк. Для содержимого переменной высоты используйте MAUI `CollectionView`.
 
 </details>
 
-### Поиск и сортировка списков
+<details>
+<summary>Поиск и сортировка списков</summary>
 
 Регистрируйте поля поиска и типизированные критерии сортировки через `UiListQueryBuilder<T>`. Пересоздавайте снимок при изменении исходных данных. При очередном вводе переиспользуйте снимок и отменяйте устаревшие запросы через токен. Приложение отвечает за хранение настроек и локализацию меню.
 
@@ -566,7 +659,10 @@ var rows = await search.ApplyAsync(
 
 `UiListActionBar` располагает переданные приложением кнопки сортировки и настроек поиска, поле запроса и необязательную кнопку редактирования в одной строке. Результат можно назначать виртуализированному списку или `CollectionView`.
 
-### Оверлеи рабочей области
+</details>
+
+<details>
+<summary>Оверлеи рабочей области</summary>
 
 Передайте `UiInputRouter` окна в `workspace.UseOverlays(input)`. Метод `ShowMenu` открывает контекстное меню, а `Show` принимает произвольное содержимое всплывающей или модальной панели. Панель следует за опорным элементом при прокрутке и изменении размеров окна. Back и Escape закрывают верхний доступный оверлей и возвращают фокус. Для диалога с явными кнопками закрытия задайте `DismissOnBack = false`.
 
@@ -583,7 +679,10 @@ var dialog = overlays.Show(dialogContent, new() { IsModal = true, InitialFocus =
 
 Для собственного хоста разместите `UiOverlayBackdrop` под стеком. Передавайте изменения видимости в `SetOpen`, а время кадра в `Advance`. Вызовите `Finish` при приостановке кадрового цикла.
 
-### Уведомления и визуальные обновления
+</details>
+
+<details>
+<summary>Уведомления и визуальные обновления</summary>
 
 `workspace.UseNotifications()` включает раздельное размещение. Обычные уведомления уходят влево и удаляются. Фоновые задания сворачиваются вправо, разворачиваются по завершении и снова уходят вправо с результатом. В узком окне компактные карточки остаются справа и располагаются у противоположного края по вертикали. В самостоятельном хосте этот режим включает `UiNotificationStyle.SplitNotificationFlow`.
 
@@ -601,7 +700,12 @@ job.Update("Processing documents", progress: 0.45);
 job.Complete("Import", "Completed", retain: true);
 ```
 
-### Анимации рабочей области
+Используйте `TryShowNotification`, если возможен отказ из-за лимита, `TryAppendNotification` для накопления связанных сообщений в одной ограниченной карточке и `TryTrackGroup` для фиксированной группы заданий. `ShowNotification` выбрасывает исключение при отказе в размещении. См. [политику уведомлений](docs/v1-notification-capacity.md).
+
+</details>
+
+<details>
+<summary>Анимации рабочей области</summary>
 
 Настройте `workspace.UseAnimations()` перед созданием хоста уведомлений, чтобы уведомления, оверлеи, переходы и отображаемые компоненты использовали общий источник кадров. Для отдельных компонентов задайте лимит FPS через `TrackFrames`. Когда задан и лимит окна, действует меньший из двух. Источник останавливается, когда окно скрыто или последний подписчик приостановлен.
 
@@ -619,8 +723,7 @@ page.TrackVisual(animation.TrackFrames(DrawSpectrum, framesPerSecond: 60, visibl
 
 `UiAnimator` подходит для самостоятельных анимаций прозрачности и перемещения. Ограничения FPS задают частоту кадровых вызовов. Фактическая частота зависит от дисплея и нагрузки.
 
-<details>
-<summary>Общий кадровый источник Android</summary>
+#### Общий кадровый источник Android
 
 ```csharp
 using Laveyana.Maui.UI.Animation;
@@ -642,12 +745,12 @@ scheduler.Dispose();
 
 </details>
 
-### Платформенная интеграция
+<details>
+<summary>Платформенная интеграция</summary>
 
 Windows предоставляет настраиваемый заголовок, нативные области перетаскивания, вкладки, кнопки окна и полноэкранный режим. Android предоставляет [`UiAndroidWindow`](src/Laveyana.Maui.UI.Android/Windowing/UiAndroidWindow.cs) для системных панелей и показа поверх блокировки, а также кадровые события и монитор экрана. Используйте эти API только на соответствующей платформе.
 
-<details>
-<summary>Заголовок окна Windows</summary>
+#### Заголовок окна Windows
 
 ```csharp
 #if WINDOWS
@@ -673,11 +776,22 @@ var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
 
 ## Жизненный цикл и ограничения
 
+- UI-представления, темы и визуальные подписки принадлежат своему UI-контексту; генерируемое состояние и коллекции контролируют контекст создания. Для фоновой работы используйте зафиксированные снимки.
+- Область владеет дочерними областями и сервисами. Отмените принадлежащие ей задания и дождитесь их извне обработчиков. Обработчики, от которых зависит завершение, должны использовать `RequestStop` вместо ожидания собственного освобождения.
+- Используйте управляемую навигацию для единого потока команд окна. У страниц и сохранённых компонентов явное владение; скрытая визуальная активность приостанавливается.
+- RAM-транзакции не являются долговременным хранилищем. Приложение реализует сохранение и транспорт; автоматические вычисляемые зависимости от состава коллекций и вложенного состояния не реализованы. См. [готовность релиза](docs/v1-release-readiness.md).
+- Лимиты FPS ограничивают вызовы обновления, а не отображённые кадры. Нативное поведение Windows/Android требует проверки на устройствах; Apple-платформы используют переносимые компоненты без отдельных нативных адаптеров.
+
+<details>
+<summary>Владение UI, локализация и ограничения отрисовки</summary>
+
 - Объекты UI, ресурсы темы, кадровые подписки и платформенные обработчики принадлежат своему UI-потоку. Библиотека не предоставляет универсальную синхронизацию потоков.
 - Освобождайте менеджер темы при завершении его владельца, контейнер уведомлений вместе с его представлением и кадровые планировщики/подписки, когда визуальные обновления больше не нужны. Последняя подписка освобождает источник; обработчик может удалить себя.
 - Ограничение частоты кадров управляет запрашиваемыми обновлениями, а не реальной частотой дисплея или представленными FPS. `UiVisibilityState` представляет доступность отрисовки; приложение передаёт изменения жизненного цикла. На Android `UiAndroidScreenMonitor` связывает события Activity и экрана.
 - Ядро платформонезависимо; адаптеры Windows и Android недоступны на платформах Apple. Компиляционные проверки не заменяют тестирование компоновки, ввода, доступности и нативного окна на устройстве.
 - Некоторые встроенные подписи и описания доступности сейчас на русском языке; не все компоненты поддерживают переопределение локализации. Списки фиксированной высоты требуют подходящего размера строк при увеличенном системном масштабе текста.
+
+</details>
 
 <details>
 <summary>Жизненный цикл Android и состояние экрана</summary>
@@ -687,7 +801,6 @@ var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
 </details>
 
 ## Репозиторий и точки расширения
-
 
 ```text
 src/
@@ -709,6 +822,10 @@ tools/
 
 В `src/` находятся публичные библиотеки; в `examples/` — самостоятельное Android-приложение демонстрации; в `tests/` — платформонезависимые тесты и платформенные потребители для компиляционных проверок. Документация и скрипты проверки расположены в `docs/`, `tools/` и `.github/workflows/`.
 
+
+<details>
+<summary>Точки изменения реализации и регрессионные тесты</summary>
+
 | Задача | Точки изменения | Связанные тесты |
 | --- | --- | --- |
 | Тема или палитра | [`UiTheme`](src/Laveyana.Maui.UI/Themes/UiTheme.cs), [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs) | [`ThemeAndNumberTests`](tests/Laveyana.Maui.UI.Tests/ThemeAndNumberTests.cs), [`VisibilityAndPaletteTests`](tests/Laveyana.Maui.UI.Tests/VisibilityAndPaletteTests.cs) |
@@ -716,6 +833,17 @@ tools/
 | Переиспользование строк или геометрия | [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs), [`UiVirtualListMath`](src/Laveyana.Maui.UI/Layout/UiVirtualListMath.cs) | [`VirtualListTests`](tests/Laveyana.Maui.UI.Tests/VirtualListTests.cs), [`GeometryTests`](tests/Laveyana.Maui.UI.Tests/GeometryTests.cs) |
 | Доставка событий и ограничение частоты | [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDisplayFrameClock`](src/Laveyana.Maui.UI/Animation/UiDisplayFrameClock.cs) | [`FrameSchedulerTests`](tests/Laveyana.Maui.UI.Tests/FrameSchedulerTests.cs), [`SharedDisplayTests`](tests/Laveyana.Maui.UI.Tests/SharedDisplayTests.cs) |
 | Заголовок или состояние экрана платформы | [`UiWindowsChrome`](src/Laveyana.Maui.UI.Windows/Windowing/UiWindowsChrome.cs), [`UiAndroidScreenMonitor`](src/Laveyana.Maui.UI.Android/Display/UiAndroidScreenMonitor.cs) | [Smoke](tests/Laveyana.Maui.UI.Smoke) |
+| Core и задания | [`UiScope`](src/Laveyana.Maui.UI/Core/UiScope.cs), [`UiJobScheduler`](src/Laveyana.Maui.UI/Scheduling/UiJobScheduler.cs), [`UiResourceCoordinator`](src/Laveyana.Maui.UI/Resources/UiResourceCoordinator.cs) | [`UiScopeTests`](tests/Laveyana.Maui.UI.Core.Tests/UiScopeTests.cs) |
+| Состояние и коллекции | [`UiStateOwner`](src/Laveyana.Maui.UI/State/UiStateOwner.cs), [`UiObservableCollection`](src/Laveyana.Maui.UI/State/Collections/UiObservableCollection.cs), [`UiCollectionView`](src/Laveyana.Maui.UI/State/Collections/UiCollectionView.cs) | [`ObservableCollectionViewTests`](tests/Laveyana.Maui.UI.Core.Tests/ObservableCollectionViewTests.cs) |
+| Сущности и хранение | [`UiRamContext`](src/Laveyana.Maui.UI/State/Transactions/UiRamContext.cs), [`EntityStore`](src/Laveyana.Maui.UI/State/Entities/EntityStore.cs), [`UiQueuedEntitySaver`](src/Laveyana.Maui.UI/State/Persistence/UiQueuedEntitySaver.cs) | [`QueuedEntitySaverTests`](tests/Laveyana.Maui.UI.Core.Tests/QueuedEntitySaverTests.cs) |
+| Рабочая область и страницы | [`UiWorkspaceBuilder`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceBuilder.cs), [`UiWorkspaceWindow`](src/Laveyana.Maui.UI/Windowing/UiWorkspaceWindow.cs), [`UiPageLifecyclePresenter`](src/Laveyana.Maui.UI/Navigation/Lifecycle/UiPageLifecyclePresenter.cs) | [`WorkspaceIntegrationTests`](tests/Laveyana.Maui.UI.Tests/WorkspaceIntegrationTests.cs) |
+| Навигация и ввод | [`UiNavigationService`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationService.cs), [`UiNavigationScope`](src/Laveyana.Maui.UI/Navigation/Runtime/UiNavigationScope.cs), [`UiInputRouter`](src/Laveyana.Maui.UI/Input/UiInputRouter.cs) | [`NavigationServiceTests`](tests/Laveyana.Maui.UI.Core.Tests/NavigationServiceTests.cs) |
+| Оверлеи и уведомления | [`UiOverlayHost`](src/Laveyana.Maui.UI/Overlays/UiOverlayHost.cs), [`UiNotificationHost`](src/Laveyana.Maui.UI/Notifications/UiNotificationHost.cs), [`UiJobNotificationAdapter`](src/Laveyana.Maui.UI/Notifications/UiJobNotificationAdapter.cs) | [`JobNotificationTests`](tests/Laveyana.Maui.UI.Tests/JobNotificationTests.cs) |
+| Оформление и контролы | [`UiThemeManager`](src/Laveyana.Maui.UI/Themes/UiThemeManager.cs), [`Ui`](src/Laveyana.Maui.UI/Controls/Ui.cs), [`UiVirtualList`](src/Laveyana.Maui.UI/Layout/UiVirtualList.cs) | [`ThemeAndNumberTests`](tests/Laveyana.Maui.UI.Tests/ThemeAndNumberTests.cs) |
+| Отрисовка и диагностика | [`UiAnimationCoordinator`](src/Laveyana.Maui.UI/Animation/UiAnimationCoordinator.cs), [`UiFrameScheduler`](src/Laveyana.Maui.UI/Animation/UiFrameScheduler.cs), [`UiDiagnosticBuffer`](src/Laveyana.Maui.UI/Core/UiDiagnosticBuffer.cs) | [`AnimationCoordinatorTests`](tests/Laveyana.Maui.UI.Tests/AnimationCoordinatorTests.cs) |
+| Генерация исходного кода | [`ObservableGenerator`](src/Laveyana.Maui.UI.Generators/ObservableGenerator.cs) | [`ObservableGeneratorTests`](tests/Laveyana.Maui.UI.Generators.Tests/ObservableGeneratorTests.cs) |
+
+</details>
 
 ## Тестирование и участие в разработке
 
@@ -729,10 +857,10 @@ dotnet test tests/Laveyana.Maui.UI.Generators.Tests/Laveyana.Maui.UI.Generators.
 
 | Проект | Назначение |
 | --- | --- |
-| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Типизированные ключи, изоляция и завершение областей, диспетчеризация и управляемое время. Компилирует исходники Core без зависимости от MAUI. |
+| [Laveyana.Maui.UI.Core.Tests](tests/Laveyana.Maui.UI.Core.Tests) | Переносимое ядро, области, задания, состояние, транзакции, сохранение и навигация; MAUI workloads не требуются. |
 | [Laveyana.Maui.UI.Generators.Tests](tests/Laveyana.Maui.UI.Generators.Tests) | Компиляция и диагностика Roslyn, наследование между сборками и переиспользование результатов генерации. |
 | [Laveyana.Maui.UI.ObservablePackage.Smoke](tests/Laveyana.Maui.UI.ObservablePackage.Smoke) | Отдельный потребитель NuGet. Команда `bash tools/verify_observable_package.sh` на Linux x64 с инструментами .NET 10 NativeAOT запускает обычную, trimmed и нативную сборки. |
-| [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Расчёт тем и контраста, диапазоны, геометрия, типографика, виртуализация и инварианты кадровых подписок. |
+| [Laveyana.Maui.UI.Tests](tests/Laveyana.Maui.UI.Tests) | Контролы, темы, Workspace, сохранение страниц, оверлеи, уведомления, ввод и доставка кадров. |
 | [Laveyana.Maui.UI.Smoke](tests/Laveyana.Maui.UI.Smoke) | Компиляция потребителя MAUI с ядром и соответствующим платформенным адаптером; требует соответствующий workload. |
 | [Laveyana.Maui.UI.Showcase](examples/Laveyana.Maui.UI.Showcase) | Пример Android со 100–50 000 строками, уведомлениями, цветовым пикером и двумя независимо ограниченными кадровыми подписками. |
 
@@ -755,6 +883,11 @@ dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj
 
 ## Документация и лицензия
 
+Лицензия проекта: [MIT](LICENSE). Раскройте указатель для подробных руководств.
+
+<details>
+<summary>Указатель документации</summary>
+
 - [Базовый срез V1](docs/v1-baseline.ru.md)
 - [Кадровый цикл и списки](docs/frame-scheduler-and-lists.md)
 - [Общие графические компоненты](docs/shared-display-controls.md)
@@ -762,5 +895,26 @@ dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj
 - [Интеграция Windows](docs/windowing.ru.md)
 - [Версионирование](docs/versioning.ru.md)
 - [Публикация](docs/publishing.ru.md)
+- [Миграция](docs/migration.ru.md)
+- [Интеграция Workspace](docs/v1-integration.md)
+- [Сервис навигации окна](docs/v1-navigation-service.md)
+- [Владение состоянием](docs/v1-state-ownership.md)
+- [Автоматическое сохранение](docs/v1-persistence-integration.md)
+- [Завершение сохранения](docs/v1-persistence-shutdown.md)
+- [Секции страниц Workspace](docs/v1-workspace-lifecycle.md)
+- [Надёжность оверлеев](docs/v1-overlay-reliability.md)
+- [Лимиты и группировка уведомлений](docs/v1-notification-capacity.md)
+- [Проверка на устройствах](docs/v1-stress-device-verification.md)
+- [Готовность релиза](docs/v1-release-readiness.md)
+- [Аудит V1](docs/v1-audit.ru.md)
+
+</details>
+
+<details>
+<summary>Зависимости и уведомления при распространении</summary>
 
 Laveyana.Maui.UI распространяется по [лицензии MIT](LICENSE), copyright © 2026 ivmu5. Основная внешняя зависимость — [Microsoft.Maui.Controls](https://www.nuget.org/packages/Microsoft.Maui.Controls/10.0.120) ([лицензия .NET MAUI](https://github.com/dotnet/maui/blob/main/LICENSE.TXT), MIT). Адаптер Windows использует WinUI / Windows App SDK через платформенный workload; [лицензия исходников Windows App SDK](https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE) — MIT, а на распространяемые компоненты SDK действуют собственные применимые условия. Адаптер Android использует AndroidX Core через workload; привязки [Xamarin.AndroidX.Core](https://www.nuget.org/packages/Xamarin.AndroidX.Core/) имеют лицензию MIT, а исходная библиотека AndroidX — Apache-2.0. При распространении сторонних компонентов сохраняйте применимые уведомления об авторских правах, лицензии и NOTICE. Зависимости только для тестирования не являются прямыми зависимостями публикуемых пакетов библиотеки.
+
+[Microsoft.Extensions.DependencyInjection.Abstractions 10.0.0](https://www.nuget.org/packages/Microsoft.Extensions.DependencyInjection.Abstractions/10.0.0) (MIT) предоставляет контракты DI. [Microsoft.CodeAnalysis.CSharp 5.0.0](https://www.nuget.org/packages/Microsoft.CodeAnalysis.CSharp/5.0.0) (MIT) — закрытая зависимость сборки поставляемого генератора; сам Roslyn предоставляет хост компилятора.
+
+</details>
