@@ -37,3 +37,7 @@ Regression tests exercise all five transition callback phases, cross-scope
 reentrancy, a non-flowing dispatcher, cooperative self-stop and child teardown,
 shutdown callback reentrancy, bounded deferred navigation, stale/failing requests
 and expiration of captured callback contexts.
+
+## Managed window coordination
+
+UiNavigationService extends the same guard to the entire admitted command, including input handlers and Changed observers. Standalone scope Changed observers keep their original reentrant behavior. Managed callbacks cannot await another command or disposal (even of a different window); use TryDeferNavigate in the presenter or schedule a new command after the external await. The deferred transition stays within the admitted command; there is no second queue.

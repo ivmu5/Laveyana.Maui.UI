@@ -61,12 +61,12 @@ var receipt = transaction.Set(member, MixerBase.ObservableKeys.Level, 8)
 Require(receipt.TryGetValue(out var commit) && commit.Revision == 1 && member.Queue[0] == 3,
     "The generated writable key did not participate in an atomic transaction.");
 transaction.Dispose();
-await using var navigation = new UiNavigationScope(new PackagePresenter());
-var track = new UiPageKey<int>("track");
-await navigation.NavigateAsync(track.At(1));
-await navigation.NavigateAsync(track.At(2));
+var navigation = new UiNavigationScope(new PackagePresenter());
 var input = new UiInputRouter(new PackageDispatcher());
-using var pageInput = input.RegisterNavigation(UiInputLayer.PageScope, navigation);
+await using var commands = new UiNavigationService(input, navigation);
+var track = new UiPageKey<int>("track");
+await commands.NavigateAsync(track.At(1));
+await navigation.NavigateAsync(track.At(2));
 Require(input.Resolve(UiInputGesture.Escape) == UiInputAction.Back, "The packaged Escape binding did not navigate back.");
 Require(input.Resolve(UiInputGesture.MouseBack) == UiInputAction.Back, "The packaged mouse Back binding was not available.");
 var back = await input.RouteAsync(new(UiInputAction.Back, UiInputSource.Mouse));

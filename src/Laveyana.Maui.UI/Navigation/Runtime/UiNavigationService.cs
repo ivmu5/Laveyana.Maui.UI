@@ -1,0 +1,511 @@
+using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.Input;
+
+namespace Laveyana.Maui.UI.Navigation;
+
+/// <summary>Specifies where a window navigation command is offered.</summary>
+public enum UiNavigationTargetMode
+{
+    /// <summary>Uses the deepest active scope and the normal input layer order.</summary>
+    Active,
+    /// <summary>Addresses the root scope.</summary>
+    Root,
+    /// <summary>Addresses a named, currently active scope.</summary>
+    Explicit,
+}
+
+/// <summary>Identifies the command destination without holding a view.</summary>
+public readonly record struct UiNavigationTarget(UiNavigationTargetMode Mode, UiKey<UiNavigationScope>? Key = null)
+{
+    /// <summary>Uses the active navigation path.</summary>
+    public static UiNavigationTarget Active => default;
+    /// <summary>Uses the root navigation scope.</summary>
+    public static UiNavigationTarget Root => new(UiNavigationTargetMode.Root);
+    /// <summary>Uses the named active scope.</summary>
+    public static UiNavigationTarget Scope(UiKey<UiNavigationScope> key) =>
+        new(UiNavigationTargetMode.Explicit, key ?? throw new ArgumentNullException(nameof(key)));
+}
+
+/// <summary>A device-independent navigation command. The source and gesture are diagnostic/binding information.</summary>
+public sealed record UiNavigationCommand(UiInputAction Action, UiNavigationTarget Target = default,
+    UiPageAddress? Page = null, UiNavigationReuse? Reuse = null, UiInputSource Source = UiInputSource.Programmatic,
+    UiInputGesture? Gesture = null);
+
+/// <summary>Configures bounded command admission for a window.</summary>
+public sealed class UiNavigationServiceOptions
+{
+    /// <summary>Maximum outstanding commands, including the executing command.</summary>
+    public int Capacity { get; init; } = 64;
+    /// <summary>Replace adjacent pending Navigate requests for the same destination scope, never Back or result sessions.</summary>
+    public bool SupersedePendingNavigations { get; init; } = true;
+}
+
+/// <summary>Owns one window's command coordinator, active scope tree, and input route.</summary>
+/// <remarks>Construct on the owner before using the root. Scope methods remain compatible, but managed
+/// scopes submit through this coordinator. Use the service's Back/Forward/Home for automatic routing.</remarks>
+public sealed class UiNavigationService : IAsyncDisposable
+{
+    private static readonly AsyncLocal<CommandFrame?> Current = new();
+    private readonly object _gate = new();
+    private readonly List<Pending> _queue = [];
+    private readonly Dictionary<UiKey<UiNavigationScope>, Node> _nodes = [];
+    private readonly UiNavigationServiceOptions _options;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly CancellationToken _stopping;
+    private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly IDisposable _rootRoute, _homeRoute;
+    private readonly CancellationTokenRegistration _ownerStopping;
+    private bool _pumping, _closing;
+    private Task? _shutdown;
+    private long _order;
+
+    /// <summary>Attaches the window's existing input adapter and takes ownership of a fresh root scope.</summary>
+    public UiNavigationService(UiInputRouter input, UiNavigationScope root, UiNavigationServiceOptions? options = null,
+        CancellationToken ownerStopping = default)
+    {
+        Input = input ?? throw new ArgumentNullException(nameof(input));
+        Root = root ?? throw new ArgumentNullException(nameof(root));
+        _options = options ?? new();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.Capacity);
+        VerifyOwner();
+        _stopping = _stop.Token;
+        Root.AttachService(this);
+        Input.AttachService(this);
+        _rootRoute = Input.RegisterNavigationCore(UiInputLayer.PageScope, Root, null, 0);
+        _homeRoute = Input.RegisterHome(Root);
+        _ownerStopping = ownerStopping.Register(static state => ((UiNavigationService)state!).RequestStop(), this);
+    }
+
+    /// <summary>Gets the same input router used by native adapters, controls and overlay targets.</summary>
+    public UiInputRouter Input { get; }
+    /// <summary>Gets the explicitly addressed root scope.</summary>
+    public UiNavigationScope Root { get; }
+    /// <summary>Gets the most recent shutdown failure, if any.</summary>
+    public UiError? LastError { get; private set; }
+    /// <summary>Gets the number of admitted commands waiting or executing.</summary>
+    public int OutstandingCount { get { lock (_gate) return _queue.Count + (_pumping ? 1 : 0); } }
+
+    internal static bool InCommand => Current.Value?.Active == true;
+    internal bool IsExecuting => ReferenceEquals(Current.Value?.Service, this);
+
+    /// <summary>Registers a named child under the root or another named scope.</summary>
+    /// <remarks>The selection predicate runs on the window owner, must be pure, and includes the parent's active state.
+    /// Create and dispose scopes on the owner. More recently registered siblings take precedence at equal depth.</remarks>
+    public UiNavigationScope CreateScope(UiKey<UiNavigationScope> key, IUiNavigationPresenter presenter,
+        Func<bool> isSelected, UiNavigationOptions? options = null, UiKey<UiNavigationScope>? parent = null)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(presenter);
+        ArgumentNullException.ThrowIfNull(isSelected);
+        VerifyOwner();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_nodes.ContainsKey(key)) throw new ArgumentException("The scope key is already registered.", nameof(key));
+            var owner = parent is null ? null : _nodes.GetValueOrDefault(parent)
+                ?? throw new ArgumentException("Unknown parent scope.", nameof(parent));
+            var scope = (owner?.Scope ?? Root).CreateChildCore(presenter, options);
+            scope.AttachService(this);
+            var node = new Node(key, scope, owner, isSelected, ++_order);
+            node.Route = Input.RegisterNavigationCore(UiInputLayer.NestedScope, scope, node.IsSelected, node.Depth);
+            _nodes.Add(key, node);
+            return scope;
+        }
+    }
+
+    /// <summary>Gets a registered scope. Its operations are explicitly addressed and coordinated.</summary>
+    public UiNavigationScope Scope(UiKey<UiNavigationScope> key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        lock (_gate) return _nodes.TryGetValue(key, out var node) ? node.Scope
+            : throw new KeyNotFoundException($"Unknown navigation scope '{key.Name}'.");
+    }
+
+    /// <summary>Routes Back through the active surfaces and navigation path.</summary>
+    public Task<UiNavigationOutcome> BackAsync(CancellationToken cancellationToken = default) =>
+        ExecuteAsync(new(UiInputAction.Back), cancellationToken);
+    /// <summary>Routes Forward through the active navigation path.</summary>
+    public Task<UiNavigationOutcome> ForwardAsync(CancellationToken cancellationToken = default) =>
+        ExecuteAsync(new(UiInputAction.Forward), cancellationToken);
+    /// <summary>Routes Home through active guards and the configured root Home.</summary>
+    public Task<UiNavigationOutcome> HomeAsync(CancellationToken cancellationToken = default) =>
+        ExecuteAsync(new(UiInputAction.Home), cancellationToken);
+    /// <summary>Cancels a transient interaction through the active surfaces.</summary>
+    public Task<UiNavigationOutcome> CancelAsync(CancellationToken cancellationToken = default) =>
+        ExecuteAsync(new(UiInputAction.Cancel), cancellationToken);
+    /// <summary>Refreshes the active presentation.</summary>
+    public Task<UiNavigationOutcome> RefreshAsync(CancellationToken cancellationToken = default) =>
+        ExecuteAsync(new(UiInputAction.Refresh), cancellationToken);
+    /// <summary>Opens an address in the selected or explicitly named scope.</summary>
+    public Task<UiNavigationOutcome> NavigateAsync(UiPageAddress page, UiNavigationTarget target = default,
+        UiNavigationReuse? reuse = null, CancellationToken cancellationToken = default) =>
+        ExecuteAsync(new(UiInputAction.Navigate, target, page, reuse), cancellationToken);
+
+    /// <summary>Submits a command to the bounded window coordinator.</summary>
+    public Task<UiNavigationOutcome> ExecuteAsync(UiNavigationCommand command, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        Validate(command);
+        return Submit(token => ExecuteCommandCoreAsync(command, token), cancellationToken,
+            command.Action == UiInputAction.Navigate ? command.Target : null);
+    }
+
+    internal async ValueTask<UiInputOutcome> RouteInputAsync(UiInputRequest input, CancellationToken cancellationToken)
+    {
+        var result = await ExecuteAsync(new(input.Action, Source: input.Source, Gesture: input.Gesture), cancellationToken)
+            .ConfigureAwait(false);
+        return UiInputRouter.FromNavigation(result);
+    }
+
+    internal Task<UiNavigationOutcome> SubmitScopeAsync(UiNavigationScope scope, UiInputAction action,
+        Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken cancellationToken)
+    {
+        // Direct scope methods share admission and guards, including typed result-session operations.
+        return Submit(token => ExecuteScopeCoreAsync(scope, new(action), execute, token), cancellationToken,
+            action == UiInputAction.Navigate ? TargetOf(scope) : null);
+    }
+
+    private UiNavigationTarget TargetOf(UiNavigationScope scope)
+    {
+        if (ReferenceEquals(scope, Root)) return UiNavigationTarget.Root;
+        lock (_gate)
+        {
+            var node = _nodes.Values.FirstOrDefault(node => ReferenceEquals(node.Scope, scope));
+            return node is null ? new(UiNavigationTargetMode.Explicit) : UiNavigationTarget.Scope(node.Key);
+        }
+    }
+
+    private async Task<UiNavigationOutcome> ExecuteCommandCoreAsync(UiNavigationCommand command, CancellationToken token)
+    {
+        var input = new UiInputRequest(command.Action, command.Source) { Gesture = command.Gesture };
+        bool relative = IsRelative(command.Action);
+        if (relative && command.Target.Mode == UiNavigationTargetMode.Active)
+        {
+            var through = command.Source is UiInputSource.SystemBack or UiInputSource.PredictiveBack
+                ? UiInputLayer.Platform : UiInputLayer.Home;
+            var routed = await Input.RouteCoreAsync(input, token, through).ConfigureAwait(false);
+            return FromInput(routed, Root, relative);
+        }
+
+        UiNavigationScope? target = null;
+        await Input.Owner.InvokeAsync(() => target = Resolve(command.Target), token).ConfigureAwait(false);
+        if (target is null) return new(UiNavigationStatus.NotHandled, Root.Snapshot);
+        var scope = target;
+        return await ExecuteScopeCoreAsync(scope, input,
+            t => scope.ExecuteRoutedAsync(command.Action, t, command.Page, command.Reuse, historyOnly: false), token)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<UiNavigationOutcome> ExecuteScopeCoreAsync(UiNavigationScope scope, UiInputRequest input,
+        Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token)
+    {
+        if (scope.IsClosing) return new(UiNavigationStatus.Cancelled, scope.Snapshot);
+        Node[] descendants = [];
+        bool active = false;
+        await Input.Owner.InvokeAsync(() =>
+        {
+            Node[] nodes;
+            lock (_gate) nodes = _nodes.Values.ToArray();
+            active = ReferenceEquals(scope, Root) || nodes.Any(node => ReferenceEquals(node.Scope, scope) && node.IsSelected());
+            if (active && input.Action is not (UiInputAction.Refresh or UiInputAction.Cancel or UiInputAction.Start))
+                descendants = nodes.Where(node => node.IsSelected() && node.IsDescendantOf(scope, Root))
+                    .OrderByDescending(node => node.Depth).ThenByDescending(node => node.Order).ToArray();
+        }, token).ConfigureAwait(false);
+        if (!active) return new(UiNavigationStatus.Rejected, scope.Snapshot);
+
+        var preflight = await Input.RouteCoreAsync(input, token, UiInputLayer.Focus).ConfigureAwait(false);
+        if (preflight.Status != UiInputStatus.NotHandled) return FromInput(preflight, scope, IsRelative(input.Action));
+        foreach (var node in descendants)
+        {
+            if (node.Scope.IsClosing) continue;
+            var departure = await node.Scope.ConfirmDepartureAsync(ToNavigation(input.Action), token).ConfigureAwait(false);
+            if (departure.Status != UiNavigationStatus.NotHandled) return departure;
+        }
+
+        // A confirmation can change selection without a history commit. Re-evaluate the target before applying.
+        await Input.Owner.InvokeAsync(() =>
+        {
+            Node[] nodes;
+            lock (_gate) nodes = _nodes.Values.ToArray();
+            active = ReferenceEquals(scope, Root) || nodes.Any(node => ReferenceEquals(node.Scope, scope) && node.IsSelected());
+            if (active && input.Action is not (UiInputAction.Refresh or UiInputAction.Cancel or UiInputAction.Start))
+            {
+                var now = nodes.Where(node => node.IsSelected() && node.IsDescendantOf(scope, Root))
+                    .OrderByDescending(node => node.Depth).ThenByDescending(node => node.Order);
+                active = now.SequenceEqual(descendants);
+            }
+        }, token).ConfigureAwait(false);
+        if (!active) return new(UiNavigationStatus.Superseded, scope.Snapshot);
+        return await execute(token).ConfigureAwait(false);
+    }
+
+    private UiNavigationScope? Resolve(UiNavigationTarget target)
+    {
+        Node[] nodes;
+        lock (_gate) nodes = _nodes.Values.ToArray();
+        return target.Mode switch
+        {
+            UiNavigationTargetMode.Root => Root,
+            UiNavigationTargetMode.Explicit => nodes.FirstOrDefault(node => node.Key == target.Key && node.IsSelected())?.Scope,
+            _ => nodes.Where(node => node.IsSelected()).OrderByDescending(node => node.Depth)
+                .ThenByDescending(node => node.Order).FirstOrDefault()?.Scope ?? Root,
+        };
+    }
+
+    private static bool IsRelative(UiInputAction action) =>
+        action is UiInputAction.Back or UiInputAction.Forward or UiInputAction.Home or UiInputAction.Cancel or UiInputAction.Refresh;
+
+    private static UiNavigationOutcome FromInput(UiInputOutcome outcome, UiNavigationScope scope, bool relative) =>
+        outcome.Navigation ?? new(outcome.Status switch
+        {
+            UiInputStatus.Handled => relative ? UiNavigationStatus.Applied : UiNavigationStatus.Rejected,
+            UiInputStatus.Cancelled => UiNavigationStatus.Cancelled,
+            UiInputStatus.Failed => UiNavigationStatus.Failed,
+            _ => UiNavigationStatus.NotHandled,
+        }, scope.Snapshot, outcome.Error);
+
+    internal static UiInputAction ToInput(UiNavigationAction action) => action switch
+    {
+        UiNavigationAction.Navigate => UiInputAction.Navigate,
+        UiNavigationAction.Replace => UiInputAction.Replace,
+        UiNavigationAction.Back => UiInputAction.Back,
+        UiNavigationAction.Forward => UiInputAction.Forward,
+        UiNavigationAction.Reset => UiInputAction.Reset,
+        UiNavigationAction.BackTo => UiInputAction.BackTo,
+        UiNavigationAction.Refresh => UiInputAction.Refresh,
+        UiNavigationAction.Home => UiInputAction.Home,
+        UiNavigationAction.OpenForResult => UiInputAction.OpenForResult,
+        _ => throw new ArgumentOutOfRangeException(nameof(action)),
+    };
+
+    private static UiNavigationAction ToNavigation(UiInputAction action) => action switch
+    {
+        UiInputAction.Navigate or UiInputAction.Start => UiNavigationAction.Navigate,
+        UiInputAction.Replace => UiNavigationAction.Replace,
+        UiInputAction.Back or UiInputAction.Cancel or UiInputAction.CompleteResult => UiNavigationAction.Back,
+        UiInputAction.Forward => UiNavigationAction.Forward,
+        UiInputAction.Reset => UiNavigationAction.Reset,
+        UiInputAction.BackTo => UiNavigationAction.BackTo,
+        UiInputAction.Refresh => UiNavigationAction.Refresh,
+        UiInputAction.Home => UiNavigationAction.Home,
+        UiInputAction.OpenForResult => UiNavigationAction.OpenForResult,
+        _ => throw new ArgumentOutOfRangeException(nameof(action)),
+    };
+
+    private static void Validate(UiNavigationCommand command)
+    {
+        if (!Enum.IsDefined(command.Action) || !Enum.IsDefined(command.Target.Mode) || !Enum.IsDefined(command.Source) ||
+            command.Gesture is { } gesture && !Enum.IsDefined(gesture) ||
+            command.Reuse is { } reuse && !Enum.IsDefined(reuse))
+            throw new ArgumentOutOfRangeException(nameof(command));
+        if ((command.Target.Mode == UiNavigationTargetMode.Explicit) != (command.Target.Key is not null))
+            throw new ArgumentException("An explicit target requires exactly one scope key.", nameof(command));
+        if (command.Action is UiInputAction.OpenForResult or UiInputAction.CompleteResult)
+            throw new ArgumentException("Use the typed scope or result-session API.", nameof(command));
+        if (command.Action is UiInputAction.Navigate or UiInputAction.Replace or UiInputAction.BackTo)
+            ArgumentNullException.ThrowIfNull(command.Page);
+        else if (command.Page is not null && command.Action != UiInputAction.Reset)
+            throw new ArgumentException("This command does not accept a page.", nameof(command));
+        if (command.Reuse is not null && command.Action != UiInputAction.Navigate)
+            throw new ArgumentException("Reuse applies only to Navigate.", nameof(command));
+    }
+
+    private async Task<UiNavigationOutcome> Submit(Func<CancellationToken, Task<UiNavigationOutcome>> execute,
+        CancellationToken token, UiNavigationTarget? supersede)
+    {
+        if (InCommand || UiNavigationScope.InCallback)
+            return new(UiNavigationStatus.Failed, Root.Snapshot,
+                new("navigation.reentrant", "Request a deferred transition from the presenter instead of awaiting another command."));
+        if (token.IsCancellationRequested) return new(UiNavigationStatus.Cancelled, Root.Snapshot);
+        var pending = new Pending(execute, token, supersede);
+        using var registration = token.UnsafeRegister(_ => CancelPending(pending), null);
+        Pending? displaced = null;
+        bool start = false;
+        lock (_gate)
+        {
+            if (_closing || token.IsCancellationRequested) return new(UiNavigationStatus.Cancelled, Root.Snapshot);
+            if (_options.SupersedePendingNavigations && supersede is not null && _queue.Count > 0 &&
+                _queue[^1].Supersede == supersede)
+            {
+                displaced = _queue[^1];
+                _queue[^1] = pending;
+            }
+            else
+            {
+                if (_queue.Count + (_pumping ? 1 : 0) >= _options.Capacity)
+                    return new(UiNavigationStatus.Failed, Root.Snapshot,
+                        new("navigation.capacity", "The window navigation queue is full."));
+                _queue.Add(pending);
+            }
+            if (!_pumping) { _pumping = true; start = true; }
+        }
+        displaced?.Completion.TrySetResult(new(UiNavigationStatus.Superseded, Root.Snapshot));
+        if (start) _ = PumpAsync();
+        return await pending.Completion.Task.ConfigureAwait(false);
+    }
+
+    private void CancelPending(Pending pending)
+    {
+        bool removed;
+        lock (_gate) removed = _queue.Remove(pending);
+        if (removed) pending.Completion.TrySetResult(new(UiNavigationStatus.Cancelled, Root.Snapshot));
+    }
+
+    private async Task PumpAsync()
+    {
+        while (true)
+        {
+            Pending pending;
+            lock (_gate)
+            {
+                if (_queue.Count == 0)
+                {
+                    _pumping = false;
+                    if (_closing) _drained.TrySetResult();
+                    return;
+                }
+                pending = _queue[0];
+                _queue.RemoveAt(0);
+            }
+
+            var previous = Current.Value;
+            var frame = new CommandFrame(this);
+            Current.Value = frame;
+            UiNavigationOutcome outcome;
+            try
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopping, pending.Token);
+                linked.Token.ThrowIfCancellationRequested();
+                outcome = await pending.Execute(linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { outcome = new(UiNavigationStatus.Cancelled, Root.Snapshot); }
+            catch (Exception failure)
+            {
+                outcome = new(UiNavigationStatus.Failed, Root.Snapshot,
+                    new("navigation.command", string.IsNullOrWhiteSpace(failure.Message) ? "Navigation failed." : failure.Message));
+            }
+            finally
+            {
+                frame.Close();
+                Current.Value = previous;
+            }
+            pending.Completion.TrySetResult(outcome);
+        }
+    }
+
+    /// <summary>Closes admission, cancels queued/active commands and requests root shutdown without joining.</summary>
+    public void RequestStop() => _ = BeginShutdown();
+
+    /// <summary>Joins the coordinator and all owned navigation scopes. Call from the external window owner.</summary>
+    public ValueTask DisposeAsync()
+    {
+        UiNavigationScope.VerifyExternalJoin();
+        return new(BeginShutdown());
+    }
+
+    private Task BeginShutdown()
+    {
+        Pending[] waiting;
+        TaskCompletionSource completion;
+        lock (_gate)
+        {
+            if (_shutdown is not null) return _shutdown;
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _shutdown = completion.Task;
+            _closing = true;
+            waiting = _queue.ToArray();
+            _queue.Clear();
+            if (!_pumping) _drained.TrySetResult();
+        }
+        foreach (var item in waiting) item.Completion.TrySetResult(new(UiNavigationStatus.Cancelled, Root.Snapshot));
+        _ = CloseAsync(completion);
+        return completion.Task;
+    }
+
+    private async Task CloseAsync(TaskCompletionSource completion)
+    {
+        List<Exception> failures = [];
+        var previous = Current.Value;
+        var frame = new CommandFrame(this);
+        Current.Value = frame;
+        try
+        {
+            try { await _stop.CancelAsync().ConfigureAwait(false); }
+            catch (Exception failure) { failures.Add(failure); }
+            await _drained.Task.ConfigureAwait(false);
+            try { await Root.BeginShutdown().ConfigureAwait(false); }
+            catch (Exception failure) { failures.Add(failure); }
+            _rootRoute.Dispose();
+            _homeRoute.Dispose();
+            Node[] nodes;
+            lock (_gate) { nodes = _nodes.Values.ToArray(); _nodes.Clear(); }
+            foreach (var node in nodes) node.Route?.Dispose();
+            _ownerStopping.Unregister();
+            _stop.Dispose();
+        }
+        catch (Exception failure) { failures.Add(failure); }
+        finally
+        {
+            frame.Close();
+            Current.Value = previous;
+            if (failures.Count == 0) completion.TrySetResult();
+            else
+            {
+                var failure = new AggregateException(failures);
+                LastError = new("navigation.shutdown", failure.Message);
+                completion.TrySetException(failure);
+                _ = completion.Task.Exception;
+            }
+        }
+    }
+
+    internal void ScopeClosed(UiNavigationScope scope)
+    {
+        Node? removed;
+        lock (_gate)
+        {
+            removed = _nodes.Values.FirstOrDefault(node => ReferenceEquals(node.Scope, scope));
+            if (removed is not null) _nodes.Remove(removed.Key);
+        }
+        removed?.Route?.Dispose();
+    }
+
+    private void VerifyOwner()
+    {
+        if (Input.Owner.IsDispatchRequired) throw new InvalidOperationException("Configure navigation on the window dispatcher.");
+    }
+
+    private sealed class CommandFrame(UiNavigationService owner)
+    {
+        private UiNavigationService? _owner = owner;
+        internal UiNavigationService? Service => Volatile.Read(ref _owner);
+        internal bool Active => Service is not null;
+        internal void Close() => Volatile.Write(ref _owner, null);
+    }
+
+    private sealed class Pending(Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token,
+        UiNavigationTarget? supersede)
+    {
+        internal Func<CancellationToken, Task<UiNavigationOutcome>> Execute { get; } = execute;
+        internal CancellationToken Token { get; } = token;
+        internal UiNavigationTarget? Supersede { get; } = supersede;
+        internal TaskCompletionSource<UiNavigationOutcome> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class Node(UiKey<UiNavigationScope> key, UiNavigationScope scope, Node? parent,
+        Func<bool> selected, long order)
+    {
+        internal UiKey<UiNavigationScope> Key { get; } = key;
+        internal UiNavigationScope Scope { get; } = scope;
+        internal int Depth { get; } = (parent?.Depth ?? 0) + 1;
+        internal long Order { get; } = order;
+        internal IDisposable? Route;
+        internal bool IsSelected() => !Scope.IsClosing && (parent?.IsSelected() ?? true) && selected();
+        internal bool IsDescendantOf(UiNavigationScope ancestor, UiNavigationScope root)
+        {
+            if (ReferenceEquals(Scope, ancestor)) return false;
+            if (ReferenceEquals(ancestor, root)) return true;
+            return parent is not null && (ReferenceEquals(parent.Scope, ancestor) || parent.IsDescendantOf(ancestor, root));
+        }
+    }
+}

@@ -1,3 +1,4 @@
+using Laveyana.Maui.UI.Input;
 using Laveyana.Maui.UI.Core;
 
 namespace Laveyana.Maui.UI.Navigation;
@@ -15,6 +16,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
     private readonly IUiNavigationPresenter _presenter;
     private static readonly AsyncLocal<CallbackFrame?> CurrentCallback = new();
     private Task? _shutdown;
+    private UiNavigationService? _service;
     private UiNavigationScope? _parent;
     private UiNavigationSnapshot _snapshot = new(0, [], -1);
     private TaskCompletionSource? _drained;
@@ -71,8 +73,27 @@ public sealed class UiNavigationScope : IAsyncDisposable
     /// <summary>Gets the most recent observer or preparation cleanup failure.</summary>
     public UiError? LastCallbackError { get; private set; }
 
-    /// <summary>Creates an independent scope that closes with this one.</summary>
+    internal bool IsClosing { get { lock (_gate) return _closing; } }
+
+    internal void AttachService(UiNavigationService service)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_service is not null || _operations != 0 || _children.Count != 0 || _delivering)
+                throw new InvalidOperationException("Attach a fresh navigation scope before starting operations or creating child scopes.");
+            _service = service;
+        }
+    }
+
+    /// <summary>Creates an independent scope that closes with this one. Managed windows use UiNavigationService.CreateScope.</summary>
     public UiNavigationScope CreateChild(IUiNavigationPresenter presenter, UiNavigationOptions? options = null)
+    {
+        if (_service is not null) throw new InvalidOperationException("Register child scopes through the window navigation service.");
+        return CreateChildCore(presenter, options);
+    }
+
+    internal UiNavigationScope CreateChildCore(IUiNavigationPresenter presenter, UiNavigationOptions? options)
     {
         lock (_gate)
         {
@@ -86,7 +107,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
     /// <summary>Opens the configured StartPage when the history is empty.</summary>
     public Task<UiNavigationOutcome> StartAsync(CancellationToken cancellationToken = default) =>
         ExecuteAsync(UiNavigationAction.Navigate, before => before.Current is null && _options.StartPage is { } start
-            ? _history.Navigate(before, start, UiNavigationReuse.AlwaysNew) : null, UiNavigationStatus.Unchanged, cancellationToken);
+            ? _history.Navigate(before, start, UiNavigationReuse.AlwaysNew) : null, UiNavigationStatus.Unchanged, cancellationToken, inputAction: UiInputAction.Start);
 
     /// <summary>Opens an address, applying the specified reuse policy.</summary>
     public Task<UiNavigationOutcome> NavigateAsync(UiPageAddress page, UiNavigationReuse? reuse = null, CancellationToken cancellationToken = default)
@@ -113,7 +134,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
 
     internal Task<UiNavigationOutcome> DismissTemporaryAsync(CancellationToken cancellationToken) =>
         ExecuteAsync(UiNavigationAction.Back, before => before.Temporary is null ? null : _history.BackInHistory(before),
-            UiNavigationStatus.NotHandled, cancellationToken);
+            UiNavigationStatus.NotHandled, cancellationToken, inputAction: UiInputAction.Cancel);
 
     internal async ValueTask<UiNavigationOutcome> ConfirmDepartureAsync(UiNavigationAction action, CancellationToken cancellationToken)
     {
@@ -194,14 +215,19 @@ public sealed class UiNavigationScope : IAsyncDisposable
 
     /// <summary>Closes admission and requests cancellation without joining shutdown.</summary>
     /// <remarks>Safe from a presenter callback. The external owner must subsequently await DisposeAsync.</remarks>
-    public void RequestStop() => _ = BeginShutdown();
+    public void RequestStop()
+    {
+        if (_service is { } service && ReferenceEquals(service.Root, this)) service.RequestStop();
+        else _ = BeginShutdown();
+    }
 
     /// <summary>Closes the scope and waits for pending operations and presenters.</summary>
     /// <exception cref="InvalidOperationException">Called from an active navigation callback; use RequestStop instead.</exception>
     public ValueTask DisposeAsync()
     {
         VerifyExternalJoin();
-        return new(BeginShutdown());
+        return _service is { } service && ReferenceEquals(service.Root, this)
+            ? service.DisposeAsync() : new(BeginShutdown());
     }
 
     /// <summary>Requests one follow-up navigation after the current successful transition has committed and cleaned up.</summary>
@@ -219,11 +245,11 @@ public sealed class UiNavigationScope : IAsyncDisposable
 
     internal static void VerifyExternalJoin()
     {
-        if (InCallback)
+        if (InCallback || UiNavigationService.InCommand)
             throw new InvalidOperationException("A navigation callback cannot join navigation shutdown. Use RequestStop.");
     }
 
-    private static bool InCallback => CurrentCallback.Value?.Active == true;
+    internal static bool InCallback => CurrentCallback.Value?.Active == true;
 
     private UiNavigationOutcome ReentrantFailure() => new(UiNavigationStatus.Failed, Snapshot,
         new UiError("navigation.reentrant", "A navigation callback cannot await another navigation operation. Defer navigation or request it after the transition."));
@@ -232,9 +258,58 @@ public sealed class UiNavigationScope : IAsyncDisposable
 
     internal Task<UiNavigationOutcome> CloseResultAsync(IUiPageResult session, Action complete, CancellationToken cancellationToken) =>
         ExecuteAsync(UiNavigationAction.Back, before => ReferenceEquals(before.Current?.Result, session) ? _history.CloseResult(before, session) : null,
-            UiNavigationStatus.NotHandled, cancellationToken, complete);
+            UiNavigationStatus.NotHandled, cancellationToken, complete, inputAction: UiInputAction.CompleteResult);
 
-    private async Task<UiNavigationOutcome> ExecuteAsync(UiNavigationAction action, Func<UiNavigationSnapshot, UiNavigationSnapshot?> plan,
+    private Task<UiNavigationOutcome> ExecuteAsync(UiNavigationAction action, Func<UiNavigationSnapshot, UiNavigationSnapshot?> plan,
+        UiNavigationStatus emptyStatus, CancellationToken cancellationToken, Action? completeResult = null,
+        UiInputAction? inputAction = null)
+    {
+        if (InCallback) return Task.FromResult(ReentrantFailure());
+        return _service is { } service
+            ? service.SubmitScopeAsync(this, inputAction ?? UiNavigationService.ToInput(action),
+                token => ExecuteOperationAsync(action, plan, emptyStatus, token, completeResult), cancellationToken)
+            : ExecuteOperationAsync(action, plan, emptyStatus, cancellationToken, completeResult);
+    }
+
+    // The router and the command coordinator call this trusted entry point only after admission.
+    // Standalone routers retain the original independent-scope behavior.
+    internal Task<UiNavigationOutcome> ExecuteRoutedAsync(UiInputAction action, CancellationToken token,
+        UiPageAddress? page = null, UiNavigationReuse? reuse = null, bool historyOnly = true)
+    {
+        if (_service is { } service && !service.IsExecuting)
+            return Task.FromResult(ReentrantFailure());
+        if (action is UiInputAction.Navigate or UiInputAction.Replace or UiInputAction.BackTo)
+            ArgumentNullException.ThrowIfNull(page);
+        var selected = reuse ?? _options.Reuse;
+        if (!Enum.IsDefined(selected)) throw new ArgumentOutOfRangeException(nameof(reuse));
+        return action switch
+        {
+            UiInputAction.Start => ExecuteOperationAsync(UiNavigationAction.Navigate,
+                before => before.Current is null && _options.StartPage is { } start
+                    ? _history.Navigate(before, start, UiNavigationReuse.AlwaysNew) : null, UiNavigationStatus.Unchanged, token),
+            UiInputAction.Navigate => ExecuteOperationAsync(UiNavigationAction.Navigate,
+                before => _history.Navigate(before, page!, selected), UiNavigationStatus.Unchanged, token),
+            UiInputAction.Replace => ExecuteOperationAsync(UiNavigationAction.Replace,
+                before => _history.Replace(before, page!), UiNavigationStatus.Unchanged, token),
+            UiInputAction.BackTo => ExecuteOperationAsync(UiNavigationAction.BackTo,
+                before => _history.BackTo(before, page!), UiNavigationStatus.NotHandled, token),
+            UiInputAction.Reset => ExecuteOperationAsync(UiNavigationAction.Reset,
+                before => _history.Reset(before, page ?? _options.StartPage), UiNavigationStatus.Unchanged, token),
+            UiInputAction.Back => ExecuteOperationAsync(UiNavigationAction.Back,
+                historyOnly ? _history.BackInHistory : _history.Back, UiNavigationStatus.NotHandled, token),
+            UiInputAction.Forward => ExecuteOperationAsync(UiNavigationAction.Forward,
+                _history.Forward, UiNavigationStatus.NotHandled, token),
+            UiInputAction.Home => ExecuteOperationAsync(UiNavigationAction.Home,
+                _history.Home, UiNavigationStatus.NotHandled, token),
+            UiInputAction.Cancel => ExecuteOperationAsync(UiNavigationAction.Back,
+                before => before.Temporary is null ? null : _history.BackInHistory(before), UiNavigationStatus.NotHandled, token),
+            UiInputAction.Refresh => ExecuteOperationAsync(UiNavigationAction.Refresh,
+                before => before.Current is null ? null : NavigationHistory.Refresh(before), UiNavigationStatus.NotHandled, token),
+            _ => Task.FromResult(new UiNavigationOutcome(UiNavigationStatus.NotHandled, Snapshot)),
+        };
+    }
+
+    private async Task<UiNavigationOutcome> ExecuteOperationAsync(UiNavigationAction action, Func<UiNavigationSnapshot, UiNavigationSnapshot?> plan,
         UiNavigationStatus emptyStatus, CancellationToken cancellationToken, Action? completeResult = null,
         UiNavigationSnapshot? expected = null, bool allowDeferred = true)
     {
@@ -259,7 +334,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
 
         if (outcome.Status == UiNavigationStatus.Applied && deferred is { } request)
         {
-            var followUp = await ExecuteAsync(UiNavigationAction.Navigate,
+            var followUp = await ExecuteOperationAsync(UiNavigationAction.Navigate,
                 before => _history.Navigate(before, request.Page, request.Reuse),
                 UiNavigationStatus.Unchanged, cancellationToken, expected: outcome.Snapshot, allowDeferred: false)
                 .ConfigureAwait(false);
@@ -388,7 +463,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
         }
     }
 
-    private Task BeginShutdown()
+    internal Task BeginShutdown()
     {
         UiNavigationScope[] children;
         Task drain;
@@ -447,7 +522,8 @@ public sealed class UiNavigationScope : IAsyncDisposable
                 lock (parent._gate) parent._children.Remove(this);
             }
             _ownerStopping.Unregister();
-            await _presenter.DisposeAsync().ConfigureAwait(false);
+            try { await _presenter.DisposeAsync().ConfigureAwait(false); }
+            finally { _service?.ScopeClosed(this); }
         }
     }
     private sealed record DeferredNavigation(UiPageAddress Page, UiNavigationReuse Reuse);

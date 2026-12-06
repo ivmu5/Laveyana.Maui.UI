@@ -359,6 +359,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Navigation callback safety (R01)](docs/v1-navigation-reentrancy.md) documents non-joining shutdown and bounded follow-up navigation.
 
+[Window navigation service](docs/v1-navigation-service.md) connects device input, scope operations, bounded admission and window lifetime.
+
 ### RAM transactions and persistence
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.
