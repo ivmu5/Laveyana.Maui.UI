@@ -146,6 +146,29 @@ public sealed class EntityStoreTests
     }
 
     [Test]
+    public async Task LeaseIsReleasedEvenIfTheRetentionClockFailsDuringDisposal()
+    {
+        var clock = new InterruptibleClock();
+        await using var store = new EntityStore<int, Entity>(new() { StrongCapacity = 0 },
+            (id, _) => ValueTask.FromResult<Entity?>(new Entity(id)), clock);
+        var lease = await store.AcquireAsync(3);
+        Assert.That(store.StrongCount, Is.EqualTo(1));
+        clock.Throw = true;
+
+        lease!.Dispose();
+        lease.Dispose();
+
+        Assert.That(store.StrongCount, Is.Zero);
+        Assert.Throws<ObjectDisposedException>(() => _ = lease.Entity);
+    }
+
+    private sealed class InterruptibleClock : TimeProvider
+    {
+        internal bool Throw { get; set; }
+        public override long GetTimestamp() => Throw ? throw new InvalidOperationException("Clock unavailable.") : 1;
+    }
+
+    [Test]
     public async Task ConcurrentEvictionAndPromotionPreserveTheExternallyHeldInstance()
     {
         int loads = 0;
