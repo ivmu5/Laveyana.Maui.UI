@@ -124,7 +124,7 @@ public sealed class UiJobNotificationAdapter
     /// <remarks>Each job contributes equal weight. Progress is indeterminate until every unfinished
     /// job reports progress. Group cancellation requests cancellation of all unfinished members.
     /// Individual job controls and mixed-result detail remain the application's responsibility.</remarks>
-    public bool TryTrackGroup<TResult>(IReadOnlyList<UiJobHandle<TResult>> jobs, string title, string details = "",
+    public bool TryTrackGroup(IReadOnlyList<UiJobHandle> jobs, string title, string details = "",
         IReadOnlyList<UiNotificationAction>? completionActions = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -258,8 +258,9 @@ public sealed class UiJobNotificationAdapter
         double total = 0;
         foreach (var job in group.Jobs)
         {
+            bool finished = job.Finished.IsCompleted;
             var snapshot = job.Snapshot;
-            if (job.Finished.IsCompleted)
+            if (finished)
             {
                 completed++;
                 if (snapshot.Status == UiJobStatus.Failed) failed++;

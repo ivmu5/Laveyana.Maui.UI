@@ -145,8 +145,8 @@ public sealed class JobNotificationTests
             Assert.That(usage.Rejected, Is.EqualTo(3));
             Assert.That(usage.Evicted, Is.EqualTo(100));
             Assert.That(dispatcher.DelayedCalls, Is.EqualTo(1));
-            first.Complete("Failed", "Disk full", null, retain: true, UiNotificationOutcome.Failed);
-            second.Complete("Succeeded", "Done", retain: true);
+            first!.Complete("Failed", "Disk full", null, retain: true, UiNotificationOutcome.Failed);
+            second!.Complete("Succeeded", "Done", retain: true);
             Assert.That(first.Priority, Is.EqualTo(UiNotificationPriority.High));
             Assert.That(first.IsDismissed, Is.False);
             Assert.That(second.IsDismissed, Is.True);
