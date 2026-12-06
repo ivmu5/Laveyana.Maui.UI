@@ -155,6 +155,8 @@ public sealed class ObservableStateCoreTests
         fail = true;
         Assert.Throws<InvalidOperationException>(() => state.Set(first, 1));
         Assert.That(state.CaptureSnapshot(), Is.SameAs(snapshot));
+        Assert.That(first.Value, Is.Zero);
+        Assert.That(second.Value, Is.Zero);
 
         fail = false;
         state.Set(first, 0);
@@ -270,6 +272,49 @@ public sealed class ObservableStateCoreTests
         Assert.That(bytes, Is.Zero);
     }
 
+    [Test]
+    public void FailedGeneratedBatchRestoresBackingFieldsAndComputedValuesWithoutPublishing()
+    {
+        var model = new FailingObservableModel { First = 1, Second = 2 };
+        IObservableState state = model;
+        var snapshot = state.CaptureSnapshot();
+        using var subscription = state.Subscribe(_ => Assert.Fail("Rejected values were published."));
+        Assert.Throws<InvalidOperationException>(() => model.First = -1);
+        Assert.That(model.First, Is.EqualTo(1));
+        Assert.That(model.Total, Is.EqualTo(3));
+        Assert.That(state.CaptureSnapshot(), Is.SameAs(snapshot));
+
+        var batch = state.BeginUpdate();
+        model.First = 10;
+        model.Second = -1;
+        Assert.Throws<InvalidOperationException>(batch.Dispose);
+        Assert.That(model.First, Is.EqualTo(1));
+        Assert.That(model.Second, Is.EqualTo(2));
+        Assert.That(model.Total, Is.EqualTo(3));
+        Assert.That(state.CaptureSnapshot(), Is.SameAs(snapshot));
+        subscription.Dispose();
+        model.First = 5;
+        Assert.That(model.Total, Is.EqualTo(7));
+        Assert.That(state.Revision, Is.EqualTo(snapshot.Revision + 1));
+    }
+
+    [Test]
+    public void RealChangeAllocationSampleKeepsSnapshotsAndOldValuesCorrect()
+    {
+        var state = new ObservableStateCore();
+        var first = state.Register(First, 0);
+        state.Seal();
+        for (int i = 1; i <= 1000; i++) state.Set(first, i);
+        var previous = state.CaptureSnapshot();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 1001; i <= 6000; i++) state.Set(first, i);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        TestContext.WriteLine($"Changed int source, no external observers: {bytes / 5000.0:F2} B/commit");
+        Assert.That(previous.Get(First), Is.EqualTo(1000));
+        Assert.That(state.CaptureSnapshot().Get(First), Is.EqualTo(6000));
+        Assert.That(state.Revision, Is.EqualTo(6000));
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference AttachPage(ObservableStateCore state) => new(new PageObserver(state));
 
@@ -285,4 +330,13 @@ public sealed class ObservableStateCoreTests
         public bool IsDispatchRequired { get; set; }
         public bool TryDispatch(Action callback) => throw new NotSupportedException();
     }
+}
+
+[ObservableObject]
+internal sealed partial class FailingObservableModel
+{
+    [Observable] public partial int First { get; set; }
+    [Observable] public partial int Second { get; set; }
+    [Computed(nameof(Compute), nameof(First), nameof(Second))] public partial int Total { get; }
+    private int Compute() => First < 0 || Second < 0 ? throw new InvalidOperationException("Negative value") : First + Second;
 }

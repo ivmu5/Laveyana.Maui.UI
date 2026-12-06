@@ -345,6 +345,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Automatic persistence integration (S03)](docs/v1-persistence-integration.md) adds opt-in tracking of generated persistent properties and automatic population of the bounded save queue.
 
+[State and collections performance (S05)](docs/v1-state-collections-performance.md) describes the incremental projection path, commit allocation reductions and rollback semantics.
+
 ### RAM transactions and persistence
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.

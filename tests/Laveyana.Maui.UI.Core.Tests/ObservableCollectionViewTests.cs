@@ -222,6 +222,132 @@ public sealed class ObservableCollectionViewTests
         Assert.That(source.Revision, Is.EqualTo(1));
     }
 
+    [Test]
+    public void SingleItemMoveAcrossTenThousandEntriesUsesOnePredicateAndLogarithmicComparisons()
+    {
+        const int count = 10_000;
+        var tracks = Enumerable.Range(0, count).Select(i => new ObservableTrack { TrackId = i, Rank = i }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(tracks);
+        int predicates = 0, comparisons = 0;
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = item => { predicates++; return item.Visible; },
+            Sort = Comparer<ObservableTrack>.Create((left, right) => { comparisons++; return left.Rank.CompareTo(right.Rank); }),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank).On(ObservableTrack.ObservableKeys.Visible),
+        });
+        var snapshot = view.CaptureEntries();
+        NotifyCollectionChangedEventArgs? moved = null;
+        view.CollectionChanged += (_, change) => moved = change;
+        predicates = comparisons = 0;
+
+        tracks[0].Rank = count + 1;
+
+        Assert.That(predicates, Is.EqualTo(1));
+        Assert.That(comparisons, Is.LessThanOrEqualTo(15));
+        Assert.That(moved!.Action, Is.EqualTo(NotifyCollectionChangedAction.Move));
+        Assert.That(moved.OldStartingIndex, Is.Zero);
+        Assert.That(moved.NewStartingIndex, Is.EqualTo(count - 1));
+        Assert.That(view.GetEntry(count - 1).Id, Is.EqualTo(snapshot[0].Id));
+        Assert.That(snapshot[0].Item, Is.SameAs(tracks[0]));
+        Assert.That(view.SequenceEqual(tracks.OrderBy(item => item.Rank)), Is.True);
+
+        predicates = comparisons = 0;
+        tracks[0].Rank++;
+        Assert.That(view.Revision, Is.EqualTo(1));
+        Assert.That(predicates, Is.EqualTo(1));
+        Assert.That(comparisons, Is.LessThanOrEqualTo(15));
+    }
+
+    [Test]
+    public void IncrementalFilterUsesSourceOrderForEqualRanksAndRespectsSourceMoves()
+    {
+        var items = Enumerable.Range(0, 5).Select(i => new ObservableTrack { TrackId = i, Rank = 1 }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = item => item.Visible,
+            Sort = Comparer<ObservableTrack>.Create(static (left, right) => left.Rank.CompareTo(right.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank).On(ObservableTrack.ObservableKeys.Visible),
+        });
+        var hiddenId = source.GetEntry(2).Id;
+        items[2].Visible = false;
+        source.Move(0, 4);
+        items[2].Visible = true;
+        Assert.That(view.CaptureEntries(), Is.EqualTo(source.CaptureEntries()));
+        Assert.That(view.GetEntry(1).Id, Is.EqualTo(hiddenId));
+        items[3].Rank = 0;
+        items[3].Rank = 1;
+        Assert.That(view.CaptureEntries(), Is.EqualTo(source.CaptureEntries()));
+    }
+
+    [Test]
+    public void DeferredChangesToMultipleItemsAndExplicitRefreshMatchFullProjection()
+    {
+        var dispatcher = new QueueDispatcher();
+        var items = Enumerable.Range(0, 100).Select(i => new ObservableTrack { Rank = i }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        bool descending = false;
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Sort = Comparer<ObservableTrack>.Create((a, b) => descending ? b.Rank.CompareTo(a.Rank) : a.Rank.CompareTo(b.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank),
+            Mode = UiCollectionViewMode.Deferred,
+            DeferredDispatcher = dispatcher,
+        });
+        items[0].Rank = 101;
+        items[99].Rank = -1;
+        Assert.That(dispatcher.Pending, Is.EqualTo(1));
+        dispatcher.Drain();
+        Assert.That(view.SequenceEqual(items.OrderBy(item => item.Rank)), Is.True);
+        descending = true;
+        view.Refresh();
+        Assert.That(view.SequenceEqual(items.OrderByDescending(item => item.Rank)), Is.True);
+    }
+
+    [Test]
+    public void NestedModelPublicationAndMultiModelTransactionKeepProjectionSorted()
+    {
+        var items = Enumerable.Range(0, 100).Select(i => new ObservableTrack { Rank = i }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Sort = Comparer<ObservableTrack>.Create(static (a, b) => a.Rank.CompareTo(b.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank),
+        });
+        items[0].PropertyChanged += (_, _) => items[99].Rank = -1;
+        items[0].Rank = 200;
+        Assert.That(view.SequenceEqual(items.OrderBy(item => item.Rank)), Is.True);
+
+        using var tx = new Laveyana.Maui.UI.State.Transactions.UiRamContext().BeginTransaction();
+        Assert.That(tx.Set(items[10], ObservableTrack.ObservableKeys.Rank, 500)
+            .Set(items[90], ObservableTrack.ObservableKeys.Rank, -500).Commit().Status,
+            Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(view.SequenceEqual(items.OrderBy(item => item.Rank)), Is.True);
+    }
+
+    [Test]
+    public void SeededSingleItemChangesMatchStableFullProjectionAfterEveryEdit()
+    {
+        var random = new Random(1234);
+        var items = Enumerable.Range(0, 256).Select(i => new ObservableTrack { TrackId = i, Rank = i % 7 }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(items);
+        using var view = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = static item => item.Visible,
+            Sort = Comparer<ObservableTrack>.Create(static (a, b) => a.Rank.CompareTo(b.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank).On(ObservableTrack.ObservableKeys.Visible),
+        });
+        for (int i = 0; i < 500; i++)
+        {
+            var item = items[random.Next(items.Length)];
+            if (random.Next(2) == 0) item.Rank = random.Next(20);
+            else item.Visible = !item.Visible;
+            if (i % 25 == 0) source.Move(random.Next(source.Count), random.Next(source.Count));
+            Assert.That(view.CaptureEntries(), Is.EqualTo(source.CaptureEntries()
+                .Where(entry => entry.Item.Visible).OrderBy(entry => entry.Item.Rank).ToArray()));
+        }
+    }
+
     private sealed class QueueDispatcher : IUiDispatcher
     {
         private readonly Queue<Action> _callbacks = new();
