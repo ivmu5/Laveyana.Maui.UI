@@ -4,6 +4,7 @@ using Laveyana.Maui.UI.Design;
 using Laveyana.Maui.UI.Navigation;
 using Laveyana.Maui.UI.Themes;
 using Microsoft.Maui.Controls;
+using Microsoft.Maui.Dispatching;
 using NUnit.Framework;
 
 namespace Laveyana.Maui.UI.Tests;
@@ -63,28 +64,51 @@ public sealed class WorkspaceControlsTests
         Assert.That(changes, Is.EqualTo(new[] { .6 }));
     }
 
-    [Test]
+    [Test, NonParallelizable]
     public void NumberTwoWayBindingRetainsEffectiveValueAndPropagatesValidUserEdits()
     {
-        var input = new UiNumberInput("Value", "", new(0, 100, 50, .1, 1), showSlider: false);
-        var model = new NumberModel { Number = 25.04 };
-        input.SetBinding(UiNumberInput.ValueProperty, new Binding(nameof(NumberModel.Number), BindingMode.TwoWay, source: model));
-        Assert.That(input.Value, Is.EqualTo(25d));
-        var changes = new List<double>();
-        input.ValueChanged += (_, value) => changes.Add(value);
-        model.Number = 500;
-        Assert.That(input.Value, Is.EqualTo(100d));
-        Assert.That(changes, Is.EqualTo(new[] { 100d }));
-        var entry = input.Children.OfType<Entry>().Single();
-        entry.Text = "12.5";
-        input.Commit();
-        Assert.That(input.Value, Is.EqualTo(12.5));
-        Assert.That(model.Number, Is.EqualTo(12.5));
-        input.Commit(); // Completed followed by Unfocused must not publish twice.
-        Assert.That(changes, Is.EqualTo(new[] { 100d, 12.5 }));
-        model.Number = -10;
-        Assert.That(input.Value, Is.Zero);
-        Assert.That(changes, Is.EqualTo(new[] { 100d, 12.5, 0d }));
+        // MAUI's real binding engine requires a dispatcher even for a synchronous
+        // source PropertyChanged notification. Install a test-only dispatcher on
+        // this thread before constructing either bindable object.
+        var previousProvider = DispatcherProvider.Current;
+        DispatcherProvider.SetCurrent(new BindingDispatcherProvider());
+        try
+        {
+            var input = new UiNumberInput("Value", "", new(0, 100, 50, .1, 1), showSlider: false);
+            var model = new NumberModel { Number = 25.04 };
+            input.SetBinding(UiNumberInput.ValueProperty, new Binding(nameof(NumberModel.Number), BindingMode.TwoWay, source: model));
+            Assert.That(input.Value, Is.EqualTo(25d));
+            var changes = new List<double>();
+            input.ValueChanged += (_, value) => changes.Add(value);
+            model.Number = 500;
+            Assert.That(input.Value, Is.EqualTo(100d));
+            Assert.That(changes, Is.EqualTo(new[] { 100d }));
+            var entry = input.Children.OfType<Entry>().Single();
+            entry.Text = "12.5";
+            input.Commit();
+            Assert.That(input.Value, Is.EqualTo(12.5));
+            Assert.That(model.Number, Is.EqualTo(12.5));
+            input.Commit(); // Completed followed by Unfocused must not publish twice.
+            Assert.That(changes, Is.EqualTo(new[] { 100d, 12.5 }));
+            model.Number = -10;
+            Assert.That(input.Value, Is.Zero);
+            Assert.That(changes, Is.EqualTo(new[] { 100d, 12.5, 0d }));
+        }
+        finally { DispatcherProvider.SetCurrent(previousProvider); }
+    }
+
+    private sealed class BindingDispatcherProvider : IDispatcherProvider
+    {
+        private readonly IDispatcher _dispatcher = new BindingDispatcher();
+        public IDispatcher? GetForCurrentThread() => _dispatcher;
+    }
+
+    private sealed class BindingDispatcher : IDispatcher
+    {
+        public bool IsDispatchRequired => false;
+        public bool Dispatch(Action action) { action(); return true; }
+        public bool DispatchDelayed(TimeSpan delay, Action action) => throw new NotSupportedException();
+        public IDispatcherTimer CreateTimer() => throw new NotSupportedException();
     }
 
     [TestCase("en-US")]
