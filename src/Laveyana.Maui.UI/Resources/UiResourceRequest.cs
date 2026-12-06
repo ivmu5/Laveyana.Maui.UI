@@ -36,6 +36,10 @@ public sealed record UiResourceRequest(
     int Writes = 0,
     UiResourcePriority Priority = UiResourcePriority.Normal)
 {
+    /// <summary>Whether a request that cannot fit the current profile may wait for a future profile.</summary>
+    /// <remarks>True preserves intentional resource pauses. Set false to reject impossible requests.</remarks>
+    public bool WaitForProfileChanges { get; init; } = true;
+
     internal UiResourceAmounts Minimum => new(MinimumCpu, Reads, Writes);
     internal bool IsCritical => Priority == UiResourcePriority.Critical;
 
@@ -54,3 +58,11 @@ public sealed record UiResourceRequest(
 /// <param name="InUse">Resources currently held by leases.</param>
 /// <param name="Pending">The number of requests waiting for a lease.</param>
 public readonly record struct UiResourceUsage(UiResourceAmounts InUse, int Pending);
+
+// One control per job, with updates serialized by its coordinator.
+internal sealed class UiResourcePriorityControl(UiResourcePriority priority)
+{
+    private int _priority = (int)priority;
+    internal UiResourcePriority Priority => (UiResourcePriority)Volatile.Read(ref _priority);
+    internal void Set(UiResourcePriority value) => Volatile.Write(ref _priority, (int)value);
+}

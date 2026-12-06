@@ -425,6 +425,144 @@ public sealed class UiJobSchedulerTests
         Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
     }
 
+    [Test]
+    public async Task ManagedParallelWorkShrinksAtWaveBoundaryAndNeverLosesItems()
+    {
+        using var resources = new UiResourceCoordinator(new(new(3, 1, 1)));
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var allEntered = Signal();
+        var release = Signal();
+        var processed = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        var degrees = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        int active = 0, firstWave = 0;
+        var job = group.Submit(new UiJobOptions(new(Group, 1, 3, 3)), async context =>
+        {
+            await context.ForEachAsync(Enumerable.Range(0, 8), async (item, token) =>
+            {
+                Interlocked.Increment(ref active);
+                try
+                {
+                    degrees[item] = context.Granted.Cpu;
+                    if (item < 3)
+                    {
+                        if (Interlocked.Increment(ref firstWave) == 3) allEntered.TrySetResult();
+                        await release.Task.WaitAsync(token);
+                    }
+                    else Assert.That(Volatile.Read(ref active), Is.EqualTo(1));
+                    Assert.That(() => context.CheckpointAsync().AsTask().GetAwaiter().GetResult(),
+                        Throws.TypeOf<InvalidOperationException>());
+                    processed.AddOrUpdate(item, 1, static (_, count) => count + 1);
+                }
+                finally { Interlocked.Decrement(ref active); }
+            });
+            return processed.Count;
+        });
+        try
+        {
+            await allEntered.Task.WaitAsync(Timeout);
+            resources.UpdateProfile(new(new(1, 1, 1)));
+            Assert.That(resources.GetUsage().InUse.Cpu, Is.EqualTo(3));
+        }
+        finally { release.TrySetResult(); }
+        Assert.That((await Result(job)).Value, Is.EqualTo(8));
+        Assert.That(processed.Values, Has.All.EqualTo(1));
+        Assert.That(degrees.Where(pair => pair.Key < 3).Select(pair => pair.Value), Has.All.EqualTo(3));
+        Assert.That(degrees.Where(pair => pair.Key >= 3).Select(pair => pair.Value), Has.All.EqualTo(1));
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
+    [Test]
+    public async Task CheckpointYieldsToCriticalWorkAndRecoversSpareCapacity()
+    {
+        using var resources = new UiResourceCoordinator(new(new(3, 1, 1)));
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var started = Signal();
+        var checkpoint = Signal();
+        var criticalEntered = Signal();
+        var criticalRelease = Signal();
+        var ordinary = group.Submit(new UiJobOptions(new(Group, 1, 3, 3, Priority: UiResourcePriority.Low)), async context =>
+        {
+            started.SetResult();
+            await checkpoint.Task.WaitAsync(context.Stopping);
+            await context.CheckpointAsync();
+            return context.Granted.Cpu;
+        });
+        try
+        {
+            await started.Task.WaitAsync(Timeout);
+            var critical = group.Submit(new UiJobOptions(new(Group, 3, 3, 3, Priority: UiResourcePriority.Critical)), async context =>
+            {
+                criticalEntered.SetResult();
+                await criticalRelease.Task.WaitAsync(context.Stopping);
+                return 3;
+            });
+            using var timeout = new CancellationTokenSource(Timeout);
+            while (resources.GetUsage().Pending != 1) await Task.Delay(1, timeout.Token);
+            checkpoint.TrySetResult();
+            await criticalEntered.Task.WaitAsync(Timeout);
+            Assert.That(ordinary.WaitAsync().IsCompleted, Is.False);
+            criticalRelease.TrySetResult();
+            Assert.That((await Result(critical)).Value, Is.EqualTo(3));
+            Assert.That((await Result(ordinary)).Value, Is.EqualTo(3));
+        }
+        finally { checkpoint.TrySetResult(); criticalRelease.TrySetResult(); }
+    }
+
+    [Test]
+    public async Task ReprioritizingAQueuedJobChangesItsNextGrant()
+    {
+        using var resources = CreateResources();
+        using var holder = await resources.AcquireAsync(Cpu.Request);
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var release = Signal();
+        var first = group.Submit(Cpu with { Request = Cpu.Request with { Priority = UiResourcePriority.High } },
+            async context => { await release.Task.WaitAsync(context.Stopping); return 1; });
+        var second = group.Submit(Cpu, _ => ValueTask.FromResult(2));
+        try
+        {
+            using var timeout = new CancellationTokenSource(Timeout);
+            while (resources.GetUsage().Pending != 2) await Task.Delay(1, timeout.Token);
+            scheduler.SetPriority(second, UiResourcePriority.Critical);
+            Assert.That(second.Priority, Is.EqualTo(UiResourcePriority.Critical));
+            holder.Dispose();
+            Assert.That((await Result(second)).Value, Is.EqualTo(2));
+            release.TrySetResult();
+            Assert.That((await Result(first)).Value, Is.EqualTo(1));
+        }
+        finally { holder.Dispose(); release.TrySetResult(); }
+    }
+
+    [Test]
+    public async Task FailedParallelWaveJoinsStartedWorkersBeforeReturningPermits()
+    {
+        using var resources = new UiResourceCoordinator(new(new(2, 1, 1)));
+        await using var scheduler = new UiJobScheduler(resources);
+        await using var group = scheduler.CreateGroup(Group);
+        var entered = Signal();
+        var stopped = Signal();
+        var job = group.Submit(new UiJobOptions(new(Group, 1, 2, 2)), async context =>
+        {
+            await context.ForEachAsync(new[] { 0, 1 }, async (item, token) =>
+            {
+                if (item == 0)
+                {
+                    await entered.Task.WaitAsync(token);
+                    throw new IOException("worker failed");
+                }
+                entered.SetResult();
+                try { await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token); }
+                finally { stopped.TrySetResult(); }
+            });
+            return 0;
+        });
+        Assert.That((await Result(job)).Status, Is.EqualTo(UiResultStatus.Failed));
+        Assert.That(stopped.Task.IsCompletedSuccessfully, Is.True);
+        Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+    }
+
     private static UiResourceCoordinator CreateResources() => new(new(new(1, 1, 1)));
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static Task<UiResult<T>> Result<T>(UiJobHandle<T> job) => job.WaitAsync().AsTask().WaitAsync(Timeout);

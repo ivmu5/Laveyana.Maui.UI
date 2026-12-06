@@ -99,7 +99,7 @@ public sealed class UiJobScheduler : IAsyncDisposable
             }
             if (_active >= _capacity) throw new InvalidOperationException("The job scheduler is full.");
 
-            handle = new(_owner, prerequisites);
+            handle = new(_owner, prerequisites, options.Request.Priority);
             group.Live.Add(handle);
             _active++;
             if (singleFlight is not null) _flights.Add((group, singleFlight), new(handle, options));
@@ -113,8 +113,19 @@ public sealed class UiJobScheduler : IAsyncDisposable
 
     internal void ExitSerial() => _serial.Release();
 
-    internal ValueTask<UiResourceLease> AcquireResourcesAsync(UiResourceRequest request, CancellationToken token) =>
-        _resources.AcquireAsync(request, token);
+    /// <summary>Changes the priority of a job owned by this scheduler.</summary>
+    /// <remarks>Queued requests are reordered immediately; running jobs adopt the new priority at their next checkpoint.</remarks>
+    public void SetPriority(UiJobHandle job, UiResourcePriority priority)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (!Enum.IsDefined(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
+        if (!ReferenceEquals(job.Owner, _owner)) throw new ArgumentException("The job belongs to another scheduler.", nameof(job));
+        if (job.Finished.IsCompleted) throw new InvalidOperationException("The job is already finished.");
+        _resources.ChangePriority(job.PriorityControl, priority);
+    }
+
+    internal ValueTask<UiResourceLease> AcquireResourcesAsync(UiResourceRequest request, CancellationToken token,
+        UiResourcePriorityControl priority) => _resources.AcquireAsync(request, token, priority);
 
     internal bool BeginWait(UiJobHandle current, UiJobHandle target)
     {

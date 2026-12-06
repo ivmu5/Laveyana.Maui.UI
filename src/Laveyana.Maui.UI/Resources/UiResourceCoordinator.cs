@@ -46,7 +46,11 @@ public sealed class UiResourceCoordinator : IDisposable
     /// <exception cref="ArgumentException">The request is invalid.</exception>
     /// <exception cref="InvalidOperationException">The waiting queue is full.</exception>
     /// <exception cref="ObjectDisposedException">The coordinator is closed.</exception>
-    public ValueTask<UiResourceLease> AcquireAsync(UiResourceRequest request, CancellationToken cancellationToken = default)
+    public ValueTask<UiResourceLease> AcquireAsync(UiResourceRequest request, CancellationToken cancellationToken = default) =>
+        AcquireAsync(request, cancellationToken, null);
+
+    internal ValueTask<UiResourceLease> AcquireAsync(UiResourceRequest request, CancellationToken cancellationToken,
+        UiResourcePriorityControl? priority)
     {
         ArgumentNullException.ThrowIfNull(request);
         request.Validate();
@@ -59,13 +63,16 @@ public sealed class UiResourceCoordinator : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<UiResourceLease>(cancellationToken);
             ObserveTimestamp(now);
+            if (priority is not null) request = request with { Priority = priority.Priority };
+            if (!request.WaitForProfileChanges && !Available(request, useCurrentUsage: false).Covers(request.Minimum))
+                return ValueTask.FromException<UiResourceLease>(new InvalidOperationException("The request cannot fit the current resource profile."));
             RemoveCancelled();
             if (_pending.Count == 0 && TryPlanGrant(request, null, allowSpareCpu: true, out var granted))
                 return new ValueTask<UiResourceLease>(Grant(request, granted));
             if (_pending.Count >= _queueCapacity)
                 return ValueTask.FromException<UiResourceLease>(new InvalidOperationException("The resource waiting queue is full."));
 
-            waiter = new(this, request, cancellationToken, _timestamp);
+            waiter = new(this, request, cancellationToken, _timestamp, priority);
             waiter.Node = _pending.AddLast(waiter);
             Dispatch();
         }
@@ -86,6 +93,58 @@ public sealed class UiResourceCoordinator : IDisposable
             _profile = profile;
             ObserveTimestamp(now);
             Dispatch();
+        }
+    }
+
+    internal void ChangePriority(UiResourcePriorityControl control, UiResourcePriority priority)
+    {
+        long now = ReadTimestamp();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            control.Set(priority);
+            foreach (var waiter in _pending)
+                if (ReferenceEquals(waiter.PriorityControl, control))
+                    waiter.Request = waiter.Request with { Priority = priority };
+            ObserveTimestamp(now);
+            Dispatch();
+        }
+    }
+
+    // Only called at a cooperative boundary, when all workers using the grant have joined.
+    internal bool NeedsRebalance(UiResourceRequest request, UiResourceAmounts grant, UiResourcePriority priority)
+    {
+        long now = ReadTimestamp();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObserveTimestamp(now);
+            if (request.Priority != priority) return true;
+
+            var available = _profile.Capacity.AvailableAfter(_inUse.Minus(grant));
+            if (!request.IsCritical)
+            {
+                int ordinaryFree = _profile.Capacity.Cpu - _profile.ReservedCpu - (_ordinaryCpu - grant.Cpu);
+                available = available with { Cpu = Math.Min(available.Cpu, Math.Max(0, ordinaryFree)) };
+            }
+            if (_profile.GroupLimits.TryGetValue(request.Group, out var groupLimit))
+                available = available.Intersect(groupLimit.AvailableAfter(_groups.GetValueOrDefault(request.Group).Minus(grant)));
+            if (!available.Covers(grant)) return true;
+
+            bool eligiblePending = false;
+            foreach (var waiter in _pending)
+            {
+                if (waiter.Token.IsCancellationRequested ||
+                    !Available(waiter.Request, useCurrentUsage: false).Covers(waiter.Request.Minimum)) continue;
+                eligiblePending = true;
+                var minimum = waiter.Request.Minimum;
+                bool overlaps = (grant.Cpu > 0 && minimum.Cpu > 0) ||
+                    (grant.Reads > 0 && minimum.Reads > 0) || (grant.Writes > 0 && minimum.Writes > 0);
+                if (overlaps && GetEffectivePriority(waiter) >= (int)priority) return true;
+            }
+
+            // Expand only when no eligible queued request needs a chance to run.
+            return !eligiblePending && Math.Min(available.Cpu, request.MaximumCpu) > grant.Cpu;
         }
     }
 
@@ -153,6 +212,7 @@ public sealed class UiResourceCoordinator : IDisposable
     private void Dispatch()
     {
         RemoveCancelled();
+        RejectImpossible();
         while (_pending.Count > 0)
         {
             var waiter = Select(null, out _);
@@ -257,6 +317,19 @@ public sealed class UiResourceCoordinator : IDisposable
         return new(this, request, granted);
     }
 
+    private void RejectImpossible()
+    {
+        for (var node = _pending.First; node is not null;)
+        {
+            var waiter = node.Value;
+            node = node.Next;
+            if (waiter.Request.WaitForProfileChanges ||
+                Available(waiter.Request, useCurrentUsage: false).Covers(waiter.Request.Minimum)) continue;
+            Remove(waiter);
+            waiter.Completion.SetException(new InvalidOperationException("The request cannot fit the current resource profile."));
+        }
+    }
+
     private void RemoveCancelled()
     {
         for (var node = _pending.First; node is not null;)
@@ -280,7 +353,8 @@ public sealed class UiResourceCoordinator : IDisposable
         int priority = (int)waiter.Request.Priority;
         ulong elapsed = unchecked((ulong)_timestamp - (ulong)waiter.Enqueued);
         ulong promotions = elapsed / (ulong)_agingTicks;
-        return priority + (int)Math.Min(promotions, (ulong)((int)UiResourcePriority.Critical - priority));
+        if (waiter.Request.IsCritical) return priority;
+        return priority + (int)Math.Min(promotions, (ulong)((int)UiResourcePriority.High - priority));
     }
 
     private long ReadTimestamp()
@@ -291,10 +365,11 @@ public sealed class UiResourceCoordinator : IDisposable
 
     private void ObserveTimestamp(long now) => Volatile.Write(ref _timestamp, Math.Max(_timestamp, now));
 
-    private sealed class Waiter(UiResourceCoordinator owner, UiResourceRequest request, CancellationToken token, long enqueued)
+    private sealed class Waiter(UiResourceCoordinator owner, UiResourceRequest request, CancellationToken token, long enqueued, UiResourcePriorityControl? priority)
     {
         public UiResourceCoordinator Owner { get; } = owner;
-        public UiResourceRequest Request { get; } = request;
+        public UiResourceRequest Request { get; set; } = request;
+        public UiResourcePriorityControl? PriorityControl { get; } = priority;
         public CancellationToken Token { get; } = token;
         public long Enqueued { get; } = enqueued;
         public TaskCompletionSource<UiResourceLease> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
