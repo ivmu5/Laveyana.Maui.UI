@@ -106,10 +106,7 @@ public sealed class UiNumberInput : Grid
             _slider.ValueChanged += (_, args) =>
             {
                 if (_updating || !IsEnabled) return;
-                double previous = Value;
-                Value = args.NewValue;
-                // A raw slider position can normalize to the existing bindable value.
-                if (previous == Value) RefreshControls();
+                ApplyUserValue(args.NewValue);
             };
             Grid.SetColumn((BindableObject)_slider, 0);
             Children.Add(_slider);
@@ -133,8 +130,7 @@ public sealed class UiNumberInput : Grid
     public void Reset()
     {
         if (!IsEnabled) return;
-        Value = Range.DefaultValue;
-        RefreshControls();
+        ApplyUserValue(Range.DefaultValue);
     }
     /// <summary>Изменяет значение на указанное число шагов.</summary>
     public void Increment(double steps = 1)
@@ -142,17 +138,24 @@ public sealed class UiNumberInput : Grid
         if (!IsEnabled || !double.IsFinite(steps)) return;
         // Finite operands can overflow. Clamp by direction instead of resetting to DefaultValue.
         double next = Math.FusedMultiplyAdd(Range.Step, steps, Value);
-        Value = Math.Clamp(next, Range.Minimum, Range.Maximum);
-        RefreshControls();
+        ApplyUserValue(Math.Clamp(next, Range.Minimum, Range.Maximum));
     }
 
     /// <summary>Подтверждает ввод и принимает точку или запятую в качестве разделителя.</summary>
     public void Commit()
     {
         if (IsEnabled && TryParse(_entry.Text, CultureInfo.CurrentCulture, out var parsed))
-            Value = parsed;
-        // Reject incomplete/invalid/non-finite text without changing the last committed value.
-        RefreshControls();
+            ApplyUserValue(parsed);
+        else RefreshControls(); // Restore the last committed value.
+    }
+
+    private void ApplyUserValue(double requested)
+    {
+        double previous = Value;
+        Value = requested;
+        // An unchanged effective value does not trigger a bindable property notification.
+        // Restore an edited string or a raw slider position only in that case.
+        if (previous == Value) RefreshControls();
     }
 
     private void OnValuePropertyChanged(double previous, double requested)

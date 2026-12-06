@@ -42,6 +42,28 @@ public sealed class WorkspaceControlsTests
     }
 
     [Test]
+    public void SliderAndTextCommitSynchronizeEvenWhenTheEffectiveValueDoesNotChange()
+    {
+        var input = new UiNumberInput("Value", "", new(0, 1, .5, .01, 1));
+        var slider = input.Children.OfType<Slider>().Single();
+        var entry = input.Children.OfType<Entry>().Single();
+        var changes = new List<double>();
+        input.ValueChanged += (_, value) => changes.Add(value);
+        slider.Value = .51;
+        Assert.That(input.Value, Is.EqualTo(.5));
+        Assert.That(slider.Value, Is.EqualTo(.5));
+        Assert.That(changes, Is.Empty);
+        slider.Value = .64;
+        Assert.That(input.Value, Is.EqualTo(.6));
+        Assert.That(slider.Value, Is.EqualTo(.6));
+        Assert.That(changes, Is.EqualTo(new[] { .6 }));
+        entry.Text = "0.61";
+        input.Commit();
+        Assert.That(entry.Text, Is.EqualTo(.6.ToString(CultureInfo.CurrentCulture)));
+        Assert.That(changes, Is.EqualTo(new[] { .6 }));
+    }
+
+    [Test]
     public void NumberTwoWayBindingRetainsEffectiveValueAndPropagatesValidUserEdits()
     {
         var input = new UiNumberInput("Value", "", new(0, 100, 50, .1, 1), showSlider: false);
