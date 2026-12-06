@@ -4,6 +4,14 @@ using Laveyana.Maui.UI.Core;
 
 namespace Laveyana.Maui.UI.State.Generated;
 
+/// <summary>Provides the runtime of a source-generated observable model.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public interface IGeneratedObservableModel : IObservableState
+{
+    /// <summary>Gets the generated state implementation.</summary>
+    GeneratedObservableState GeneratedState { get; }
+}
+
 /// <summary>Connects compiler-generated model members to the observable runtime.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public abstract class GeneratedObservableState : IObservableState
@@ -58,6 +66,8 @@ public abstract class GeneratedObservableState : IObservableState
     /// <summary>Gets the cached value for a generated computed getter.</summary>
     protected T ReadComputed<T>(UiKey<T> key) => InitializedCore().ReadComputed(key);
 
+    internal ObservableStateCore TransactionCore => InitializedCore();
+
     private ObservableStateCore InitializedCore()
     {
         if (_initialized) return _core;
@@ -103,6 +113,9 @@ public abstract class GeneratedObservableState : IObservableState
 
         /// <summary>Registers a generated source property and its initial value.</summary>
         public void Source<T>(UiKey<T> key, T initialValue) => _core.Register(key, initialValue);
+
+        /// <summary>Registers a writable generated property for typed transaction edits.</summary>
+        public void Source<T>(UiKey<T> key, T initialValue, Action<object, T> write) => _core.Register(key, initialValue, write);
 
         /// <summary>Registers a computed property using previously registered dependencies.</summary>
         public void Computed<T>(UiKey<T> key, Func<T> evaluate, params string[] dependencies) =>

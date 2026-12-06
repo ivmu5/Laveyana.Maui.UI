@@ -18,9 +18,14 @@ internal sealed class ObservableStateCore : IObservableState
     private bool _ready;
     private bool _evaluating;
     private bool _publishing;
+    private bool _transaction;
+    private bool _transactionWriting;
+    private bool _restoring;
 
     internal ObservableStateCore(object? sender = null, IUiDispatcher? owner = null) =>
         (_sender, _owner) = (sender ?? this, owner);
+
+    internal object Sender => _sender;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -28,11 +33,11 @@ internal sealed class ObservableStateCore : IObservableState
 
     public UiStateSnapshot CaptureSnapshot() => Volatile.Read(ref _snapshot);
 
-    internal ObservableProperty<T> Register<T>(UiKey<T> key, T initialValue)
+    internal ObservableProperty<T> Register<T>(UiKey<T> key, T initialValue, Action<object, T>? write = null)
     {
         EnsureCanRegister();
         ArgumentNullException.ThrowIfNull(key);
-        var property = new ObservableProperty<T>(this, key, initialValue, null, []);
+        var property = new ObservableProperty<T>(this, key, initialValue, null, [], write);
         _properties.Add(key.Name, property);
         return property;
     }
@@ -70,12 +75,12 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal bool Set<T>(ObservableProperty<T> property, T value)
     {
-        EnsureCanMutate();
+        EnsureCanWrite();
         ArgumentNullException.ThrowIfNull(property);
         if (!ReferenceEquals(property.Owner, this) || property.IsComputed)
             throw new ArgumentException("Only source properties of this state can be assigned.", nameof(property));
         if (!Assign(property, value)) return false;
-        if (_updates == 0) Commit();
+        if (_updates == 0 && !_transaction) Commit();
         return true;
     }
 
@@ -85,10 +90,17 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal void SetGenerated<T>(UiKey<T> key, ref T backingField, T value)
     {
-        EnsureCanMutate();
-        if (!Assign(ResolveProperty(key), value)) return;
+        EnsureCanWrite();
+        var property = ResolveProperty(key);
+        if (_restoring)
+        {
+            property.Value = value;
+            backingField = value;
+            return;
+        }
+        if (!Assign(property, value)) return;
         backingField = value;
-        if (_updates == 0) Commit();
+        if (_updates == 0 && !_transaction) Commit();
     }
 
     private ObservableProperty<T> ResolveProperty<T>(UiKey<T> key) =>
@@ -107,6 +119,7 @@ internal sealed class ObservableStateCore : IObservableState
     public IDisposable BeginUpdate()
     {
         EnsureCanMutate();
+        if (_transaction) throw new InvalidOperationException("The state is participating in a transaction.");
         _updates++;
         return new Update(this);
     }
@@ -143,6 +156,54 @@ internal sealed class ObservableStateCore : IObservableState
         if (!_ready || _evaluating) throw new InvalidOperationException("The state is initializing or evaluating a property.");
     }
 
+    private void EnsureCanWrite()
+    {
+        EnsureCanMutate();
+        if (_transaction && !_transactionWriting) throw new InvalidOperationException("The state is participating in a transaction.");
+    }
+
+    internal ObservableProperty<T> TransactionProperty<T>(UiKey<T> key)
+    {
+        var property = ResolveProperty(key);
+        if (!property.IsTransactionWritable)
+            throw new ArgumentException("Only generated properties with a set accessor can be staged.", nameof(key));
+        return property;
+    }
+
+    internal bool TryBeginTransaction(long expectedRevision)
+    {
+        VerifyAccess();
+        if (Revision != expectedRevision || !_ready || _evaluating || _transaction || _publishing || _updates != 0 || _original.Count != 0)
+            return false;
+        _transaction = true;
+        return true;
+    }
+
+    internal void WriteTransaction<T>(ObservableProperty<T> property, T value)
+    {
+        _transactionWriting = true;
+        try { property.Write(value); }
+        finally { _transactionWriting = false; }
+    }
+
+    internal void RollbackTransaction()
+    {
+        _transactionWriting = true;
+        _restoring = true;
+        try
+        {
+            foreach (var original in _original.Values) original.Restore();
+            _original.Clear();
+        }
+        finally
+        {
+            _restoring = false;
+            _transactionWriting = false;
+        }
+    }
+
+    internal void EndTransaction() => _transaction = false;
+
     private void EndUpdate()
     {
         _updates--;
@@ -151,8 +212,14 @@ internal sealed class ObservableStateCore : IObservableState
 
     private void Commit()
     {
-        if (_original.Count == 0) return;
-        UiStateChangeSet notification;
+        var notification = PlanCommit();
+        AcceptCommit(notification);
+        if (notification is not null) Publish(notification);
+    }
+
+    internal UiStateChangeSet? PlanCommit()
+    {
+        if (_original.Count == 0) return null;
         _evaluating = true;
         try
         {
@@ -168,11 +235,7 @@ internal sealed class ObservableStateCore : IObservableState
                 else changed.Remove(property);
             }
 
-            if (changed.Count == 0)
-            {
-                _original.Clear();
-                return;
-            }
+            if (changed.Count == 0) return null;
 
             var values = _snapshot.Values.ToBuilder();
             var deltas = new UiPropertyChange[changed.Count];
@@ -186,16 +249,18 @@ internal sealed class ObservableStateCore : IObservableState
             }
 
             var snapshot = new UiStateSnapshot(checked(_snapshot.Revision + 1), values.ToImmutable());
-            notification = new(snapshot, deltas);
-            Volatile.Write(ref _snapshot, snapshot);
-            _original.Clear();
+            return new(snapshot, deltas);
         }
         finally { _evaluating = false; }
-
-        Publish(notification);
     }
 
-    private void Publish(UiStateChangeSet notification)
+    internal void AcceptCommit(UiStateChangeSet? notification)
+    {
+        if (notification is not null) Volatile.Write(ref _snapshot, notification.Snapshot);
+        _original.Clear();
+    }
+
+    internal void Publish(UiStateChangeSet notification)
     {
         if (_publications.Count == 64)
         {

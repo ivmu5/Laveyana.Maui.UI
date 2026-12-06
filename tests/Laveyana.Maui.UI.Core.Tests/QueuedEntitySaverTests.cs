@@ -1,0 +1,173 @@
+using Laveyana.Maui.UI.State.Entities;
+using Laveyana.Maui.UI.State.Persistence;
+using NUnit.Framework;
+
+namespace Laveyana.Maui.UI.Core.Tests;
+
+[TestFixture]
+public sealed class QueuedEntitySaverTests
+{
+    [Test]
+    public async Task RejectionAndExceptionLeaveTheItemDirtyUntilAConfirmedWrite()
+    {
+        await using var store = new EntityStore<int, Record>();
+        store.Register(new Record(1));
+        int attempts = 0;
+        var provider = new MemoryProvider();
+        provider.Intercept = (writes, _) => ++attempts switch
+        {
+            1 => Task.FromResult(UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Failure(new UiError("fake.denied", "Denied"))),
+            2 => throw new InvalidOperationException("Storage error"),
+            _ => Task.FromResult(provider.Save(writes)),
+        };
+
+        var queue = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+        Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+        Assert.That(queue.TryEnqueue(new(1, 3, ticket, "first")), Is.True);
+        Assert.That(queue.TryEnqueue(new(1, 4, ticket, "same ticket")), Is.False);
+        var saved = new List<UiEntitySaved<int>>();
+        queue.Saved += (_, change) => saved.Add(change);
+
+        Assert.That((await queue.FlushAsync()).Error?.Code, Is.EqualTo("fake.denied"));
+        Assert.That((await queue.FlushAsync()).Error?.Code, Is.EqualTo("persistence.provider"));
+        Assert.That(queue.PendingCount, Is.EqualTo(1));
+        Assert.That(store.TryGetDirtyTicket(1, out long stillDirty), Is.True);
+        Assert.That(stillDirty, Is.EqualTo(ticket));
+        Assert.That(saved, Is.Empty);
+
+        var result = await queue.FlushAsync();
+        Assert.That(result.Value.Saved.Single().IsCurrent, Is.True);
+        Assert.That(queue.PendingCount, Is.Zero);
+        Assert.That(store.TryGetDirtyTicket(1, out _), Is.False);
+        Assert.That(saved.Single().Acknowledgement.Revision, Is.EqualTo(3));
+        Assert.That((await provider.LoadAsync(1, default)).Value!.Snapshot, Is.EqualTo("first"));
+        Assert.That((await provider.DeleteAsync(new(1, 2), default)).Status, Is.EqualTo(UiResultStatus.Failed));
+        Assert.That((await provider.DeleteAsync(new(1, 3), default)).Value, Is.EqualTo(4));
+        Assert.That((await provider.LoadAsync(1, default)).Value, Is.Null);
+    }
+
+    [Test]
+    public async Task ASecondFlushWaitsAndAnOlderAcknowledgementCannotClearNewEdits()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var store = new EntityStore<int, Record>();
+        store.Register(new Record(1));
+        var provider = new MemoryProvider();
+        int attempts = 0;
+        provider.Intercept = async (writes, stopping) =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(stopping);
+            }
+            return provider.Save(writes);
+        };
+        var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+        Assert.That(store.TryGetDirtyTicket(1, out long original), Is.True);
+        Assert.That(saver.TryEnqueue(new(1, 1, original, "old")), Is.True);
+        var first = saver.FlushAsync();
+        Task<UiResult<UiEntityFlushReport<int>>>? second = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            long newer = store.MarkDirty(1);
+            Assert.That(saver.TryEnqueue(new(1, 2, newer, "new")), Is.True);
+            second = saver.FlushAsync();
+            Assert.That(second.IsCompleted, Is.False);
+        }
+        finally { release.TrySetResult(); }
+
+        Assert.That((await first).Value.Saved.Single().IsCurrent, Is.False);
+        Assert.That((await second!).Value.Saved.Single().IsCurrent, Is.True);
+        Assert.That(attempts, Is.EqualTo(2));
+        Assert.That(store.TryGetDirtyTicket(1, out _), Is.False);
+        Assert.That((await provider.LoadAsync(1, default)).Value!.Snapshot, Is.EqualTo("new"));
+    }
+
+    [Test]
+    public async Task InvalidAndPartialAcknowledgementsPreserveUnconfirmedTickets()
+    {
+        await using var store = new EntityStore<int, Record>();
+        store.Register(new Record(1));
+        store.Register(new Record(2));
+        store.Register(new Record(3));
+        var provider = new MemoryProvider();
+        var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider,
+            new() { Capacity = 2, MaximumBatch = 2, FlushThreshold = 2 });
+
+        Assert.That(store.TryGetDirtyTicket(1, out long first), Is.True);
+        Assert.That(store.TryGetDirtyTicket(2, out long second), Is.True);
+        Assert.That(store.TryGetDirtyTicket(3, out long third), Is.True);
+        Assert.That(saver.TryEnqueue(new(1, 2, first, "first")), Is.True);
+        Assert.That(saver.TryEnqueue(new(2, 1, second, "second")), Is.True);
+        Assert.That(saver.TryEnqueue(new(3, 1, third, "third")), Is.False);
+        Assert.That(saver.IsFlushDue, Is.True);
+
+        provider.Intercept = (_, _) => Task.FromResult(Acknowledge([new(1, 2, first), new(1, 2, first)]));
+        Assert.That((await saver.FlushAsync()).Error?.Code, Is.EqualTo("persistence.acknowledgement"));
+        Assert.That(store.TryGetDirtyTicket(1, out _), Is.True);
+
+        provider.Intercept = (writes, _) => Task.FromResult(provider.Save(writes.Where(write => write.Key == 1).ToArray()));
+        Assert.That((await saver.FlushAsync()).Value.Saved.Single().Acknowledgement.Key, Is.EqualTo(1));
+        Assert.That(store.TryGetDirtyTicket(1, out _), Is.False);
+        Assert.That(store.TryGetDirtyTicket(2, out _), Is.True);
+        Assert.That(store.TryGetDirtyTicket(3, out _), Is.True);
+        Assert.That(saver.PendingCount, Is.EqualTo(1));
+        Assert.That(saver.IsFlushDue, Is.False);
+    }
+
+    [Test]
+    public async Task CancellationKeepsPendingDataAndObserverFailureLeavesTheSaveAcknowledged()
+    {
+        await using var store = new EntityStore<int, Record>();
+        store.Register(new Record(3));
+        var provider = new MemoryProvider { Intercept = (_, _) => throw new OperationCanceledException() };
+        var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+        Assert.That(store.TryGetDirtyTicket(3, out long ticket), Is.True);
+        Assert.That(saver.TryEnqueue(new(3, 1, ticket, "item")), Is.True);
+        Assert.That((await saver.FlushAsync()).Status, Is.EqualTo(UiResultStatus.Cancelled));
+        Assert.That(saver.PendingCount, Is.EqualTo(1));
+        Assert.That(store.TryGetDirtyTicket(3, out _), Is.True);
+        provider.Intercept = null;
+        saver.Saved += (_, _) => throw new InvalidOperationException("Observer error");
+
+        var committed = await saver.FlushAsync();
+        Assert.That(committed.Value.ObserverFailures.Single().Message, Is.EqualTo("Observer error"));
+        Assert.That(saver.PendingCount, Is.Zero);
+        Assert.That(store.TryGetDirtyTicket(3, out _), Is.False);
+    }
+
+    private static UiResult<IReadOnlyList<UiEntitySaveAck<int>>> Acknowledge(IReadOnlyList<UiEntitySaveAck<int>> items) =>
+        UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Success(items);
+
+    private sealed record Record(int EntityKey) : IUiEntity<int>;
+
+    private sealed class MemoryProvider : IUiEntityPersistenceProvider<int, string>
+    {
+        private readonly Dictionary<int, UiStoredEntity<string>> _saved = [];
+        internal Func<IReadOnlyList<UiEntityWrite<int, string>>, CancellationToken, Task<UiResult<IReadOnlyList<UiEntitySaveAck<int>>>>>? Intercept { get; set; }
+
+        public ValueTask<UiResult<UiStoredEntity<string>?>> LoadAsync(int key, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(UiResult<UiStoredEntity<string>?>.Success(_saved.GetValueOrDefault(key)));
+
+        public ValueTask<UiResult<IReadOnlyList<UiEntitySaveAck<int>>>> SaveAsync(
+            IReadOnlyList<UiEntityWrite<int, string>> writes, CancellationToken cancellationToken) =>
+            Intercept is { } intercept ? new(intercept(writes, cancellationToken)) : ValueTask.FromResult(Save(writes));
+
+        internal UiResult<IReadOnlyList<UiEntitySaveAck<int>>> Save(IReadOnlyList<UiEntityWrite<int, string>> writes)
+        {
+            foreach (var write in writes) _saved[write.Key] = new(write.Revision, write.Snapshot);
+            return Acknowledge(writes.Select(write => new UiEntitySaveAck<int>(write.Key, write.Revision, write.DirtyTicket)).ToArray());
+        }
+
+        public ValueTask<UiResult<long>> DeleteAsync(UiEntityDelete<int> deletion, CancellationToken cancellationToken)
+        {
+            if (!_saved.TryGetValue(deletion.Key, out var stored) || stored.Revision != deletion.ExpectedRevision)
+                return ValueTask.FromResult(UiResult<long>.Failure(new UiError("fake.conflict", "Revision conflict")));
+            _saved.Remove(deletion.Key);
+            return ValueTask.FromResult(UiResult<long>.Success(stored.Revision + 1));
+        }
+    }
+}

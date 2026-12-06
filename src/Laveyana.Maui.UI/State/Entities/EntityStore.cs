@@ -84,6 +84,8 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     /// <summary>Gets the number of strongly retained entities.</summary>
     public int StrongCount { get { lock (_gate) return _strongCount; } }
 
+    internal IEqualityComparer<TKey> KeyComparer => _comparer;
+
     /// <summary>Registers a local entity or returns the canonical entity already associated with its key.</summary>
     /// <remarks>New registrations are dirty by default. Pass false when the instance can be restored by the loader.</remarks>
     public TEntity Register(TEntity entity, bool isDirty = true)

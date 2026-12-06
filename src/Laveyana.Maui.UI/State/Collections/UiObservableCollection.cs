@@ -21,6 +21,7 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
     private bool _requiresReset;
     private bool _planning;
     private bool _publishing;
+    private bool _transaction;
 
     /// <summary>Creates a collection and assigns each initial item its own identity.</summary>
     /// <param name="items">The initial items, in source order.</param>
@@ -37,6 +38,17 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
         VerifyAccess();
         _notifications = new(this, notifications);
         _entries = items?.Select(NewEntry).ToList() ?? [];
+    }
+
+    private UiObservableCollection(UiObservableCollection<T> source)
+    {
+        _identity = source._identity;
+        _owner = source._owner;
+        _detailLimit = source._detailLimit;
+        _notifications = new(this, UiCollectionNotificationMode.SingleItemOrReset);
+        _entries = new(source._entries);
+        _sequence = source._sequence;
+        Revision = source.Revision;
     }
 
     /// <summary>Occurs after a committed collection change. MAUI-compatible event shapes are used by default.</summary>
@@ -287,6 +299,45 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
 
     internal bool IsUpdating => _updates > 0;
 
+    internal UiObservableCollection<T> CloneCommitted()
+    {
+        EnsureCanMutate();
+        if (IsUpdating) throw new InvalidOperationException("The collection has an open update.");
+        return new(this);
+    }
+
+    internal bool TryBeginTransaction(long expectedRevision)
+    {
+        VerifyAccess();
+        if (Revision != expectedRevision || IsUpdating || _planning || _publishing || _transaction) return false;
+        _transaction = true;
+        return true;
+    }
+
+    internal PreparedEdit? PrepareEdit(UiObservableCollection<T> draft)
+    {
+        var changes = CollectionDiff<T>.Create(_entries, draft._entries, _detailLimit);
+        if (changes is { Count: 0 }) return null;
+        return new(_entries, _sequence, draft._entries, draft._sequence, new(checked(Revision + 1), Count, draft.Count, changes));
+    }
+
+    internal void PreviewEdit(PreparedEdit edit)
+    {
+        _entries = edit.Entries;
+        _sequence = edit.Sequence;
+    }
+
+    internal void RollbackEdit(PreparedEdit edit) => (_entries, _sequence) = (edit.Original, edit.OriginalSequence);
+
+    internal void AcceptEdit(PreparedEdit edit) => Revision = edit.Notification.Revision;
+
+    internal void PublishEdit(PreparedEdit edit) => _notifications.Publish(edit.Notification);
+
+    internal void EndTransaction() => _transaction = false;
+
+    internal sealed record PreparedEdit(List<UiCollectionEntry<T>> Original, long OriginalSequence,
+        List<UiCollectionEntry<T>> Entries, long Sequence, UiCollectionChangeSet<T> Notification);
+
     internal event Action? EmptyBatchEnded
     {
         add => _notifications.EmptyBatchEnded += value;
@@ -325,8 +376,8 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
     private void EnsureCanMutate()
     {
         VerifyAccess();
-        if (_planning || _publishing)
-            throw new InvalidOperationException("The collection cannot be mutated while planning or publishing a change.");
+        if (_planning || _publishing || _transaction)
+            throw new InvalidOperationException("The collection cannot be mutated while planning, publishing or participating in a transaction.");
     }
 
     private TResult Plan<TResult>(Func<TResult> operation)
