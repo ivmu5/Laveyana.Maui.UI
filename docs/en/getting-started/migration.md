@@ -1,0 +1,31 @@
+# Integrating applications
+
+English | [Русский](../../ru/getting-started/migration.md) · [Documentation](../README.md)
+
+1. Add a `PackageReference` to `Laveyana.Maui.UI`. Reference the Windows package only for a Windows target.
+2. Use `UiThemeManager` or local `ResourceDictionary` instances with its keys. Convert UI preferences while retaining the domain settings format.
+3. Move shared buttons, text, cards, numeric fields, and palettes to `Ui` and `UiDesignTokens`.
+4. Verify gestures, navigation, accessibility, DPI, themes, and settings restoration.
+5. `UiVirtualList` assumes a fixed row height. Test any replacement for an application-specific list.
+6. Verify F11, drag regions, and size restoration before attaching Windows chrome. Use a single title bar per window.
+
+## Upgrading to 0.26.11.2
+
+The default preset is now `UiPalettePreset.Laveyana`. The additional green-blue palette is `UiPalettePreset.Mint`. The earlier enum names were deliberately removed from the source API. Numeric values 0–4 and RGB colors were retained, preserving numeric `Preferences`. Applications that serialize enum names need to migrate their stored strings. Update preset references and the package version together.
+
+Keep the application ID, `Preferences` keys, and data paths during migration. The consuming application owns platform permissions and domain models.
+
+## Preparing for V1
+
+Verify V1 source through project references or a separate local feed. The CI candidate and the published `0.26.12.3` package contain different code even when their version strings match. Keep the published-package build path available until V1 is published.
+
+- S01. Create observable models, collections, and RAM transactions on their owner. For background loads, read the DTO and construct the model using `UiStateOwner.CreateAsync`. Initialize the snapshot on the owner before passing it to background work. Pass captured data when crossing threads.
+- S02. From a job, request cancellation or shutdown using `RequestCancellation` or `RequestStop`. The external owner awaits `CancelAsync` or `DisposeAsync` as appropriate.
+- S03 and R02. Enable automatic saving with `TrackObservableChanges` and `snapshotSelector`. Manual `MarkDirty` remains available. Persist collection membership explicitly. Quiesce producers, join the automatic loop, and call `FlushAndCloseAsync` before disposing the DI scope. Default `DisposeAsync` rejects unsaved tickets. Use `ClosePolicy = UiEntityClosePolicy.Discard` for intentionally temporary RAM-only data. Drain the store before closing the scope because DI disposal failure does not reopen it.
+- S04. Use `ForEachAsync` for independent units of CPU work and checkpoints for budget changes. Keep the LavPulse audio callback independent of scheduler permits.
+- S05. Declare dependencies for pure filters and comparers. Call `Refresh` when external settings change. A commit preparation failure rolls back the edit. Initialize `init`-only properties outside deferred updates.
+- S06. Sections belong to the page. Declare captured `State`, `ViewModel`, and `View` dependencies and attach visual activities to their slots. The native title is updated separately after layout commit.
+- S07. Escape defaults to `Back`. Explicit `Cancel` retains its behavior. Review input handlers and account for `Gesture` in `UiInputRequest` equality. Use `LastFrameError` and frame counters to inspect rendering errors.
+- S09. Extensions in the `State` namespace expose `CaptureSnapshot`, `BeginUpdate`, `Subscribe`, and `GetRevision` on concrete generated models. A full notification host leaves the job running. Handle `false` from `TryTrack` and aggregate progress when appropriate.
+
+For LavPulse, check uninterrupted audio, track analysis, the library, queue persistence, adaptive layout, and the master spectrum. For LavOSC, check continuous OSC delivery and decoupling of modules from rendering. Perform consumer acceptance on the exact candidate SHA. [V1 readiness](../maintainers/v1-release-readiness.md) · [Device verification](../maintainers/v1-stress-device-verification.md)

@@ -33,7 +33,7 @@ Use a .NET 10 MAUI project with the workloads for its target platforms. The repo
 dotnet add package Laveyana.Maui.UI
 ```
 
-The development branch contains V1 preparation changes not yet published on NuGet. Use the published-version documentation or pinned source builds for integration; do not distribute CI candidates under the old published version. See [V1 readiness](docs/v1-release-readiness.md).
+V1 source is integrated into `master`. For V1 integration, use a build from a pinned source revision. Verify archives are CI candidates. [V1 readiness](docs/en/maintainers/v1-release-readiness.md)
 
 Add platform packages only to the matching targets. All three are released together; use the same published version. Version numbers follow `v.YY.MM.vv` rather than SemVer; major zero indicates an API that may change. The Git tag uses a `v` prefix, the NuGet version does not.
 
@@ -60,7 +60,7 @@ Add platform packages only to the matching targets. All three are released toget
 
 ## Quick start
 
-The [Showcase integration guide](docs/v1-integration.md) covers a minimal app, a five-zone workspace, shared jobs across multiple windows, and opt-in local diagnostics.
+The [Showcase integration guide](docs/en/getting-started/v1-integration.md) covers a minimal app, a five-zone workspace, shared jobs across multiple windows, and opt-in local diagnostics.
 
 For shared dynamic theme resources, register the theme manager in the MAUI builder using [`UseLaveyanaMauiUi`](src/Laveyana.Maui.UI/UiRegistration.cs). The app retains its existing font, service and lifecycle configuration.
 
@@ -94,7 +94,7 @@ public partial class App : Application
 }
 ```
 
-For window-scoped navigation and layout, see the [navigation service guide](docs/v1-navigation-service.md).
+For window-scoped navigation and layout, see the [navigation service guide](docs/en/workspace/v1-navigation-service.md).
 
 <details>
 <summary>Standalone controls and window themes</summary>
@@ -166,7 +166,7 @@ UiFrameScheduler.Subscribe -> source factory -> Tick
 
 The resource manager recalculates colors from settings and the requested platform theme. The list stores a snapshot of model references and realizes only a viewport plus overscan. The scheduler does not render views itself: it delivers elapsed seconds to application callbacks.
 
-Managed navigation passes through `UiNavigationService` to the presenter; cancellation before publication restores the previous presentation and history. Jobs acquire cooperative permits from `UiResourceCoordinator`. An opt-in entity saver sends detached snapshots to an application provider and clears matching dirty tickets. See the [navigation](docs/v1-navigation-service.md) and [persistence](docs/v1-persistence-integration.md) contracts.
+Managed navigation passes through `UiNavigationService` to the presenter; cancellation before publication restores the previous presentation and history. Jobs acquire cooperative permits from `UiResourceCoordinator`. An opt-in entity saver sends detached snapshots to an application provider and clears matching dirty tickets. See the [navigation](docs/en/workspace/v1-navigation-service.md) and [persistence](docs/en/state/v1-persistence-integration.md) contracts.
 
 </details>
 
@@ -185,7 +185,7 @@ Managed navigation passes through `UiNavigationService` to the presenter; cancel
 
 ## Public API
 
-The quick start shows registration and theme attachment. Open the topic you need for API examples and lifecycle contracts. For an integrated example, use the [Showcase guide](docs/v1-integration.md).
+The quick start shows registration and theme attachment. Open the topic you need for API examples and lifecycle contracts. For an integrated example, use the [Showcase guide](docs/en/getting-started/v1-integration.md).
 
 <details>
 <summary>Managed window navigation</summary>
@@ -206,7 +206,7 @@ await navigation.Root.StartAsync();
 await navigation.BackAsync();
 ```
 
-See [navigation service](docs/v1-navigation-service.md) for fluent configuration and nested scopes.
+See [navigation service](docs/en/workspace/v1-navigation-service.md) for fluent configuration and nested scopes.
 
 </details>
 
@@ -326,9 +326,9 @@ Submit CPU, I/O, or serial work with its resource request. Admission is bounded 
 
 A single-flight key joins compatible work in the same group. Cancel a wait independently with its token, or call `CancelAsync()` to cancel the shared job. Retry requires an explicit policy for a safe repeat. Group disposal waits for work to stop cooperatively.
 
-For shutdown and cancellation rules see [Scheduler reliability (S02)](docs/v1-scheduler-reliability.md). Jobs request shutdown without joining it; external owners await disposal.
+For shutdown and cancellation rules see [Scheduler reliability (S02)](docs/en/background-jobs/v1-scheduler-reliability.md). Jobs request shutdown without joining it; external owners await disposal.
 
-[Resource optimization (S04)](docs/v1-resource-optimization.md) documents cooperative redistribution, managed CPU parallelism and dynamic priorities.
+[Resource optimization (S04)](docs/en/background-jobs/v1-resource-optimization.md) documents cooperative redistribution, managed CPU parallelism and dynamic priorities.
 
 </details>
 
@@ -337,7 +337,7 @@ For shutdown and cancellation rules see [Scheduler reliability (S02)](docs/v1-sc
 
 `IObservableState` exposes property change notifications, batched updates and snapshots of committed revisions. Apply mutations on the owning context and read committed snapshots from background work. Computed properties evaluate in dependency order and an unchanged value leaves the revision intact.
 
-[State ownership (S01)](docs/v1-state-ownership.md): generated models and collections now enforce their construction owner. Initialize snapshots on the owner before sharing them with workers; use `UiStateOwner` for explicitly dispatched shared state.
+[State ownership (S01)](docs/en/state/v1-state-ownership.md): generated models and collections now enforce their construction owner. Initialize snapshots on the owner before sharing them with workers; use `UiStateOwner` for explicitly dispatched shared state.
 
 Keep the handle returned by `Subscribe` while the observer is active. Suspension affects that observer's delivery and continues ordinary property notifications. A full buffer refreshes the observer from the current snapshot when it resumes.
 
@@ -412,35 +412,35 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 `Register` treats new entities as dirty by default. Call `MarkDirty` when editing the canonical instance, then use its dirty ticket with `MarkSaved` after the save succeeds. A newer ticket protects later edits from an older acknowledgement.
 
-[Automatic persistence integration (S03)](docs/v1-persistence-integration.md) adds opt-in tracking of generated persistent properties and automatic population of the bounded save queue.
+[Automatic persistence integration (S03)](docs/en/state/v1-persistence-integration.md) adds opt-in tracking of generated persistent properties and automatic population of the bounded save queue.
 
-[Safe persistence shutdown (R02)](docs/v1-persistence-shutdown.md) refuses implicit dirty-data loss, supports bounded flush-and-close, and guards provider reentrancy.
+[Safe persistence shutdown (R02)](docs/en/state/v1-persistence-shutdown.md) refuses implicit dirty-data loss, supports bounded flush-and-close, and guards provider reentrancy.
 
-[Workspace ownership and shutdown (R03)](docs/v1-workspace-shutdown.md) defines factory ownership and failure-isolated teardown.
+[Workspace ownership and shutdown (R03)](docs/en/workspace/v1-workspace-shutdown.md) defines factory ownership and failure-isolated teardown.
 
-[Overlay reliability (R04)](docs/v1-overlay-reliability.md) documents failure-isolated dismissal, focus and modal recovery.
+[Overlay reliability (R04)](docs/en/controls/v1-overlay-reliability.md) documents failure-isolated dismissal, focus and modal recovery.
 
-[Numeric input (R05)](docs/v1-number-input.md) defines exact range bounds, bindable coercion and localized editing.
+[Numeric input (R05)](docs/en/controls/v1-number-input.md) defines exact range bounds, bindable coercion and localized editing.
 
-[Local projection updates (R06)](docs/v1-collection-pages.md) documents immutable pages and indexed single-item updates.
+[Local projection updates (R06)](docs/en/state/v1-collection-pages.md) documents immutable pages and indexed single-item updates.
 
-[Persistence backpressure (R07)](docs/v1-persistence-backpressure.md) defines fair retries, cooperative producer pressure and queue metrics.
+[Persistence backpressure (R07)](docs/en/state/v1-persistence-backpressure.md) defines fair retries, cooperative producer pressure and queue metrics.
 
-[Notification capacity (R08)](docs/v1-notification-capacity.md) defines bounded cards, explicit job groups, priority retention and sampled drawing.
+[Notification capacity (R08)](docs/en/controls/v1-notification-capacity.md) defines bounded cards, explicit job groups, priority retention and sampled drawing.
 
-[State and collections performance (S05)](docs/v1-state-collections-performance.md) describes the incremental projection path, commit allocation reductions and rollback semantics.
+[State and collections performance (S05)](docs/en/state/v1-state-collections-performance.md) describes the incremental projection path, commit allocation reductions and rollback semantics.
 
-[Page-owned workspace sections and lifecycle (S06)](docs/v1-workspace-lifecycle.md) documents adaptive page sections, visibility-aware activities and retention dependencies.
+[Page-owned workspace sections and lifecycle (S06)](docs/en/workspace/v1-workspace-lifecycle.md) documents adaptive page sections, visibility-aware activities and retention dependencies.
 
-[Input and rendering reliability (S07)](docs/v1-input-rendering.md) describes Escape routing and isolated frame faults.
+[Input and rendering reliability (S07)](docs/en/workspace/v1-input-rendering.md) describes Escape routing and isolated frame faults.
 
-[Stress and device verification (S08)](docs/v1-stress-device-verification.md) documents deterministic stress workloads and outstanding physical-device acceptance.
+[Stress and device verification (S08)](docs/en/maintainers/v1-stress-device-verification.md) documents deterministic stress workloads and outstanding physical-device acceptance.
 
-[V1 release preparation (S09)](docs/v1-release-readiness.md) records the API contract, migration limits and outstanding release gates. CI only prepares and inspects packages; publication requires an explicitly published GitHub Release.
+[V1 release preparation (S09)](docs/en/maintainers/v1-release-readiness.md) records the API contract, migration limits and outstanding release gates. CI only prepares and inspects packages; publication requires an explicitly published GitHub Release.
 
-[Navigation callback safety (R01)](docs/v1-navigation-reentrancy.md) documents non-joining shutdown and bounded follow-up navigation.
+[Navigation callback safety (R01)](docs/en/workspace/v1-navigation-reentrancy.md) documents non-joining shutdown and bounded follow-up navigation.
 
-[Window navigation service](docs/v1-navigation-service.md) connects device input, scope operations, bounded admission and window lifetime.
+[Window navigation service](docs/en/workspace/v1-navigation-service.md) connects device input, scope operations, bounded admission and window lifetime.
 
 </details>
 
@@ -465,7 +465,7 @@ Observers can capture all committed states together with `context.Capture(() => 
 
 `IUiEntitySynchronizationTransport<TKey, TSnapshot>` defines exchange with a remote source. Applications supply their own storage and transport implementations.
 
-Opt in to automatic tracking with `TrackObservableChanges`; use one saver per tracked store and inspect `FlushAndCloseAsync` before disposal. RAM commits are not crash-durable until acknowledged. See [automatic persistence](docs/v1-persistence-integration.md) and [shutdown](docs/v1-persistence-shutdown.md).
+Opt in to automatic tracking with `TrackObservableChanges`; use one saver per tracked store and inspect `FlushAndCloseAsync` before disposal. RAM commits are not crash-durable until acknowledged. See [automatic persistence](docs/en/state/v1-persistence-integration.md) and [shutdown](docs/en/state/v1-persistence-shutdown.md).
 
 </details>
 
@@ -700,7 +700,7 @@ job.Update("Processing documents", progress: 0.45);
 job.Complete("Import", "Completed", retain: true);
 ```
 
-Use `TryShowNotification` when admission may fail, `TryAppendNotification` to accumulate related messages in one bounded card, and `TryTrackGroup` for a fixed group of jobs. `ShowNotification` throws if capacity refuses admission. See [notification policy](docs/v1-notification-capacity.md).
+Use `TryShowNotification` when admission may fail, `TryAppendNotification` to accumulate related messages in one bounded card, and `TryTrackGroup` for a fixed group of jobs. `ShowNotification` throws if capacity refuses admission. See [notification policy](docs/en/controls/v1-notification-capacity.md).
 
 </details>
 
@@ -779,7 +779,7 @@ Keep the returned `UiWindowsChrome` instance with the window. `Attach` may retur
 - UI views, themes and visual subscriptions belong to their UI owner; generated state and collections enforce their construction owner. Use committed snapshots for background work.
 - A scope owns its children and services. Cancel owned work and join it from outside callbacks. Callbacks that shutdown depends on must use `RequestStop` instead of awaiting their own disposal.
 - Use window-managed navigation for one command stream per window. Pages and retained components have explicit ownership; hidden visual activity suspends.
-- RAM transactions are not durable storage. The app supplies persistence and transport; automatic computed dependencies on collection membership and nested state are not implemented. See [release readiness](docs/v1-release-readiness.md).
+- RAM transactions are not durable storage. The app supplies persistence and transport; automatic computed dependencies on collection membership and nested state are not implemented. See [release readiness](docs/en/maintainers/v1-release-readiness.md).
 - Frame-rate limits cap update callbacks, not presented FPS. Windows/Android native behavior needs device checks; Apple targets use portable components without dedicated native adapters.
 
 <details>
@@ -883,32 +883,7 @@ Issues and pull requests are welcome. Include the platform, SDK and package vers
 
 ## Documentation and license
 
-Project license: [MIT](LICENSE). Open the guides for deeper reference.
-
-<details>
-<summary>Documentation index</summary>
-
-- [V1 baseline (Russian)](docs/v1-baseline.ru.md)
-- [Frame scheduler and lists](docs/frame-scheduler-and-lists.md)
-- [Shared display controls](docs/shared-display-controls.md)
-- [Platform support (Russian)](docs/platforms.ru.md)
-- [Windows integration (Russian)](docs/windowing.ru.md)
-- [Versioning (Russian)](docs/versioning.ru.md)
-- [Publishing (Russian)](docs/publishing.ru.md)
-- [Migration](docs/migration.ru.md)
-- [Workspace integration](docs/v1-integration.md)
-- [Window navigation service](docs/v1-navigation-service.md)
-- [State ownership](docs/v1-state-ownership.md)
-- [Automatic persistence](docs/v1-persistence-integration.md)
-- [Persistence shutdown](docs/v1-persistence-shutdown.md)
-- [Workspace page sections](docs/v1-workspace-lifecycle.md)
-- [Overlay reliability](docs/v1-overlay-reliability.md)
-- [Notification limits and grouping](docs/v1-notification-capacity.md)
-- [Device verification](docs/v1-stress-device-verification.md)
-- [Release readiness](docs/v1-release-readiness.md)
-- [V1 audit (Russian)](docs/v1-audit.ru.md)
-
-</details>
+Project license: [MIT](LICENSE). Browse all guides and historical notes in the [English documentation](docs/en/README.md).
 
 <details>
 <summary>Dependencies and redistribution notices</summary>
