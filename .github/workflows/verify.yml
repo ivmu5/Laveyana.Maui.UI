@@ -41,6 +41,8 @@ jobs:
           python -m pip install --disable-pip-version-check PyYAML==6.0.2
           python tools/check_workflows.py
           python -m unittest discover -s tools -p 'test_workflow_syntax.py'
+      - name: Test package validation rules
+        run: python -m unittest discover -s tools -p 'test_candidate_packages.py'
       - name: Restore tests
         run: dotnet restore tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj
       - name: Build tests
@@ -129,3 +131,24 @@ jobs:
           name: android-nuget-candidate
           path: artifacts/android/*.nupkg
           if-no-files-found: error
+
+  package-inspection:
+    name: Inspect all three candidate packages (no publishing)
+    needs: [windows-package, android-package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nuget-candidates
+          path: artifacts/candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-nuget-candidate
+          path: artifacts/candidate
+      - run: python tools/check_candidate_packages.py artifacts/candidate

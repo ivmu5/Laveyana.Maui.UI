@@ -353,6 +353,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Stress and device verification (S08)](docs/v1-stress-device-verification.md) documents deterministic stress workloads and outstanding physical-device acceptance.
 
+[V1 release preparation (S09)](docs/v1-release-readiness.md) records the API contract, migration limits and outstanding release gates. CI only prepares and inspects packages; publication requires an explicitly published GitHub Release.
+
 ### RAM transactions and persistence
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.

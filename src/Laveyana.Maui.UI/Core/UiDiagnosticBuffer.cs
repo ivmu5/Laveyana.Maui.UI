@@ -11,6 +11,7 @@ public sealed class UiDiagnosticBuffer : IUiDiagnosticSink
     private readonly object _gate = new();
     private readonly UiDiagnosticSample[] _entries;
     private int _next, _count;
+    private long _overwritten;
     private volatile bool _enabled;
 
     /// <summary>Creates a bounded diagnostic sink.</summary>
@@ -31,6 +32,9 @@ public sealed class UiDiagnosticBuffer : IUiDiagnosticSink
     /// <summary>Gets the maximum number of retained samples.</summary>
     public int Capacity => _entries.Length;
 
+    /// <summary>Gets the number of accepted samples overwritten since construction or Clear.</summary>
+    public long OverwrittenCount { get { lock (_gate) return _overwritten; } }
+
     /// <inheritdoc />
     public bool IsEnabled(EventLevel level) => _enabled;
 
@@ -47,21 +51,24 @@ public sealed class UiDiagnosticBuffer : IUiDiagnosticSink
                 diagnosticEvent.Error is not null, metric);
             _next = (_next + 1) % _entries.Length;
             if (_count < _entries.Length) _count++;
+            else if (_overwritten < long.MaxValue) _overwritten++;
         }
     }
 
     /// <summary>Copies the retained samples in collection order.</summary>
     public IReadOnlyList<UiDiagnosticSample> Capture()
     {
-        lock (_gate)
-        {
-            var result = new UiDiagnosticSample[_count];
-            int first = (_next - _count + _entries.Length) % _entries.Length;
-            int leading = Math.Min(_count, _entries.Length - first);
-            Array.Copy(_entries, first, result, 0, leading);
-            Array.Copy(_entries, 0, result, leading, _count - leading);
-            return Array.AsReadOnly(result);
-        }
+        lock (_gate) return Array.AsReadOnly(CopySamples());
+    }
+
+    private UiDiagnosticSample[] CopySamples()
+    {
+        var result = new UiDiagnosticSample[_count];
+        int first = (_next - _count + _entries.Length) % _entries.Length;
+        int leading = Math.Min(_count, _entries.Length - first);
+        Array.Copy(_entries, first, result, 0, leading);
+        Array.Copy(_entries, 0, result, leading, _count - leading);
+        return result;
     }
 
     /// <summary>Discards all retained samples.</summary>
@@ -71,6 +78,7 @@ public sealed class UiDiagnosticBuffer : IUiDiagnosticSink
         {
             Array.Clear(_entries);
             _next = _count = 0;
+            _overwritten = 0;
         }
     }
 
@@ -79,10 +87,13 @@ public sealed class UiDiagnosticBuffer : IUiDiagnosticSink
     {
         ArgumentNullException.ThrowIfNull(destination);
         cancellationToken.ThrowIfCancellationRequested();
-        var samples = Capture();
+        UiDiagnosticSample[] samples;
+        long overwritten;
+        lock (_gate) { samples = CopySamples(); overwritten = _overwritten; }
         using var writer = new Utf8JsonWriter(destination);
         writer.WriteStartObject();
         writer.WriteNumber("schema", 1);
+        writer.WriteNumber("overwritten", overwritten);
         writer.WriteStartArray("samples");
         foreach (var sample in samples)
         {

@@ -28,6 +28,8 @@ public sealed class UiDiagnosticBufferTests
         Assert.Multiple(() =>
         {
             Assert.That(samples.GetArrayLength(), Is.EqualTo(2));
+            Assert.That(buffer.OverwrittenCount, Is.EqualTo(1));
+            Assert.That(document.RootElement.GetProperty("overwritten").GetInt64(), Is.EqualTo(1));
             Assert.That(samples[0].GetProperty("name").GetString(), Is.EqualTo("layout.failed"));
             Assert.That(samples[0].GetProperty("error").GetBoolean(), Is.True);
             Assert.That(samples[0].TryGetProperty("message", out _), Is.False);
@@ -37,6 +39,7 @@ public sealed class UiDiagnosticBufferTests
         });
         buffer.Clear();
         Assert.That(buffer.Capture(), Is.Empty);
+        Assert.That(buffer.OverwrittenCount, Is.Zero);
     }
 
     [Test]
@@ -50,6 +53,7 @@ public sealed class UiDiagnosticBufferTests
         })));
         var samples = buffer.Capture();
         Assert.That(samples.Count, Is.EqualTo(37));
+        Assert.That(buffer.OverwrittenCount, Is.EqualTo(8000 - 37));
         Assert.That(samples.Select(sample => sample.Metric).Distinct().Count(), Is.EqualTo(37));
     }
 

@@ -42,6 +42,12 @@ public sealed class UiJobNotificationAdapter
     private IDispatcherTimer? _timer;
     private bool _suspended, _disposed;
 
+    /// <summary>Gets the current count of actively tracked job cards. Read on the host UI thread.</summary>
+    public int ActiveCount => _active.Count;
+
+    /// <summary>Gets the count of rejected tracking attempts due to capacity, not distinct jobs. Read on the UI thread.</summary>
+    public long RejectedTrackingAttempts { get; private set; }
+
     internal UiJobNotificationAdapter(UiNotificationHost host, UiJobNotificationOptions options, bool suspended)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaximumActive, 1);
@@ -61,7 +67,11 @@ public sealed class UiJobNotificationAdapter
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         ArgumentNullException.ThrowIfNull(details);
         if (_known.TryGetValue(job, out _)) return true;
-        if (_active.Count >= _options.MaximumActive) return false;
+        if (_active.Count >= _options.MaximumActive)
+        {
+            if (RejectedTrackingAttempts < long.MaxValue) RejectedTrackingAttempts++;
+            return false;
+        }
 
         _known.Add(job, Seen);
         UiNotification? card = null;
