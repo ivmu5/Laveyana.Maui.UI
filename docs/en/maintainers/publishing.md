@@ -16,13 +16,13 @@ The publisher uses a short-lived OIDC exchange. Configure a Trusted Publishers p
 
 Pull requests, Verify, Extended Regression, and merging into `master` validate source and candidates. Publishing is triggered by an explicitly published GitHub Release. S09 removed automatic releases after Verify.
 
-CI builds the three candidates and checks archive structure, metadata, aligned versions, platform dependencies, and analyzer placement. The `0.26.12.3` candidates can contain changes absent from the published package with that version. Assign a new version in a separate PR for a public release.
+CI builds the three candidates and checks archive structure, metadata, aligned versions, platform dependencies, and analyzer placement. Before publication, candidates must not be distributed as released packages. The first V1 source version is `1.26.12.1`. Assign each new public version in a separate PR.
 
 Before V1, complete the readiness and device checks and check the NuGet policy, environment, and `NUGET_USERNAME`. Use Verify for candidate inspection. The publish workflow is for an approved release. [V1 readiness](v1-release-readiness.md) · [Device verification](v1-stress-device-verification.md)
 
 ## Publishing an approved release
 
-1. Update `LaveyanaVersion` in `Directory.Build.props` using `v.YY.MM.vv`, for example `0.26.11.1`. Assign the monthly sequence for a publication and restart it at `1` in a new month. [Version rules](versioning.md)
+1. Update `LaveyanaVersion` in `Directory.Build.props` using `v.YY.MM.vv`, for example `0.26.11.1`. Assign the monthly sequence for a publication and restart it at `1` in a new month or on a global version change. [Version rules](versioning.md)
 2. Wait for successful Verify on `master` and run Extended Regression manually before the first public release. Both must pass, including the platform builds.
 3. Create an annotated tag `v<version>`, for example `v0.26.11.1`, on the approved `master` commit.
 4. Publish a GitHub Release for that tag. Mark global version `0` as **Pre-release** on GitHub. NuGet considers the numeric version and its suffix separately from the GitHub label.
