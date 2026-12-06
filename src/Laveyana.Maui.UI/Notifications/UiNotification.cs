@@ -67,8 +67,26 @@ public sealed class UiNotification
     internal bool Removing { get; private set; }
     /// <summary>Whether this notification represents an active operation.</summary>
     public bool IsRunning { get; private set; }
+    /// <summary>Gets whether dismissal or eviction has started.</summary>
+    public bool IsDismissed => Removed || Removing;
+    /// <summary>Gets the retention priority of this card.</summary>
+    public UiNotificationPriority Priority { get; private set; }
+    internal NotificationAccumulation? Accumulation { get; set; }
 
-    internal UiNotification(UiNotificationHost owner, string title, string message, bool running)
+    /// <summary>Gets the number of events accepted by this accumulating card, or zero for other cards.</summary>
+    public long AccumulatedCount => Accumulation?.Count ?? 0;
+
+    internal void RefreshAccumulation(string title, string message, UiNotificationPriority priority)
+    {
+        if ((int)priority > (int)Priority) Priority = priority;
+        if (_title.Text != title) _title.Text = title;
+        if (_message.Text != message) _message.Text = message;
+        RefreshMiniLabel();
+        ScheduleExpiry();
+    }
+
+    internal UiNotification(UiNotificationHost owner, string title, string message, bool running,
+        UiNotificationPriority priority = UiNotificationPriority.Normal)
     {
         _owner = owner;
         var style = owner.Style;
@@ -79,6 +97,7 @@ public sealed class UiNotification
         _dismiss = style.Button(style.Dismiss);
         _collapse = style.Button("⌃");
         IsRunning = WasOperation = running;
+        Priority = priority;
         _minimize.IsVisible = !owner.SplitFlow || running;
         _title.Text = title;
         _title.LineBreakMode = LineBreakMode.WordWrap;
@@ -191,10 +210,12 @@ public sealed class UiNotification
         ToolTipProperties.SetText(_edgeButton, description);
     }
 
+    internal void SuspendExpiry() => _expiry?.Stop();
+
     internal void ScheduleExpiry()
     {
         _expiry?.Stop();
-        if (Removed || Removing || _hovering || _miniature && (IsRunning || Retained)) return;
+        if (_owner.PresentationPaused || Removed || Removing || _hovering || _miniature && (IsRunning || Retained)) return;
         if (_expiry is null)
         {
             _expiry = _owner.Dispatcher.CreateTimer();
@@ -208,7 +229,7 @@ public sealed class UiNotification
 
     private void OnExpiry(object? sender, EventArgs args)
     {
-        if (Removed || Removing || _hovering) return;
+        if (_owner.PresentationPaused || Removed || Removing || _hovering) return;
         if (IsRunning || Retained) SetMiniature(true);
         else _owner.RemoveNotification(this);
     }
@@ -423,25 +444,28 @@ public sealed class UiNotification
     /// <summary>Updates progress and indicates whether the operation is waiting for input.</summary>
     public void Update(string message, double? progress, IReadOnlyList<UiNotificationAction>? actions, bool waiting)
     {
-        if (Removed || !IsRunning) return;
-        _message.Text = message;
+        if (Removed || Removing || !IsRunning) return;
+        bool changed = _message.Text != message || _waiting != waiting;
+        if (_message.Text != message) _message.Text = message;
         _waiting = waiting;
-        if (progress.HasValue && double.IsFinite(progress.Value))
+        if (progress is { } value && double.IsFinite(value))
         {
-            _hasProgress = true;
-            _progress.IsVisible = _percent.IsVisible = true;
-            double target = Math.Clamp(progress.Value, 0, 1);
-            if (target != _targetProgress)
+            double target = Math.Clamp(value, 0, 1);
+            if (!_hasProgress || target != _targetProgress)
             {
+                _hasProgress = true;
+                _progress.IsVisible = _percent.IsVisible = true;
                 _progressFrom = _displayProgress;
                 _progressStarted = Now;
                 _targetProgress = target;
+                string percent = $"{target:P0}";
+                if (_percent.Text != percent) _percent.Text = percent;
+                if (_owner.ReducesMotion) SettleProgress();
+                else _owner.EnsureNotificationProgressTimer();
+                changed = true;
             }
-            _percent.Text = $"{_targetProgress:P0}";
-            if (_owner.ReducesMotion) SettleProgress();
-            else _owner.EnsureNotificationProgressTimer();
         }
-        RefreshMiniLabel();
+        if (changed) RefreshMiniLabel();
         if (actions is not null) SetActions(actions);
     }
 
@@ -450,9 +474,11 @@ public sealed class UiNotification
         _hasProgress = false;
         _targetProgress = _displayProgress = _progressFrom = 0;
         _progress.IsVisible = _percent.IsVisible = false;
-        _ringDrawing.Active = false;
-        _ringDrawing.Value = 0;
+        _ringDrawing.Active = _barDrawing.Active = false;
+        _ringDrawing.Value = _barDrawing.Value = 0;
         _ring.Invalidate();
+        RefreshMiniLabel();
+        _owner.RefreshProgressDemand();
     }
 
     internal void SettleProgress()
@@ -477,6 +503,8 @@ public sealed class UiNotification
         _waiting = false;
         Retained = UiNotificationFlowPolicy.RetainResult(_owner.SplitFlow, WasOperation, retain);
         _outcome = outcome;
+        if ((outcome is UiNotificationOutcome.Failed or UiNotificationOutcome.Warning) && (int)Priority < (int)UiNotificationPriority.High)
+            Priority = UiNotificationPriority.High;
         _hovering = false;
         _title.Text = title;
         _message.Text = message;

@@ -384,7 +384,7 @@ public sealed class NavigationScopeTests
         Assert.That(nested?.Error?.Code, Is.EqualTo("navigation.reentrant"));
     }
 
-    [Test]
+    [Test, Repeat(32)]
     public async Task RequestStopFromGuardCancelsAdmissionAndExternalJoinClosesChildrenOnce()
     {
         var presenter = new Presenter();
@@ -399,6 +399,7 @@ public sealed class NavigationScopeTests
             return ValueTask.FromResult(true);
         };
         Assert.That((await scope.NavigateAsync(Track.At(2)).WaitAsync(Deadline)).Status, Is.EqualTo(UiNavigationStatus.Cancelled));
+        Assert.That(presenter.Prepared, Is.EqualTo(1), "A stopped scope must not prepare a new activation.");
         await Task.WhenAll(scope.DisposeAsync().AsTask(), scope.DisposeAsync().AsTask()).WaitAsync(Deadline);
         Assert.That(presenter.Closed, Is.EqualTo(1));
         Assert.That(childPresenter.Closed, Is.EqualTo(1));

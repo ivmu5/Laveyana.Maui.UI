@@ -359,6 +359,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Persistence backpressure (R07)](docs/v1-persistence-backpressure.md) defines fair retries, cooperative producer pressure and queue metrics.
 
+[Notification capacity (R08)](docs/v1-notification-capacity.md) defines bounded cards, explicit job groups, priority retention and sampled drawing.
+
 [State and collections performance (S05)](docs/v1-state-collections-performance.md) describes the incremental projection path, commit allocation reductions and rollback semantics.
 
 [Page-owned workspace sections and lifecycle (S06)](docs/v1-workspace-lifecycle.md) documents adaptive page sections, visibility-aware activities and retention dependencies.

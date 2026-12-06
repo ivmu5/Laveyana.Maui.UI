@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+using Laveyana.Maui.UI.Core;
 using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Layouts;
 using Microsoft.Maui.Graphics;
@@ -13,6 +15,29 @@ public sealed partial class UiNotificationHost : IDisposable
     private bool _disposed, _suspended;
     private double _effectiveTopInset;
     private UiJobNotificationAdapter? _jobs;
+    private long _rejected, _evicted, _progressFrames;
+    private UiNotification? _revealPending;
+    private bool _revealScheduled;
+    internal bool PresentationPaused => _suspended || _displayFramesPaused;
+
+    /// <summary>Gets the most recent presentation diagnostic, if any.</summary>
+    public UiError? LastError { get; private set; }
+
+    internal void ReportError(string code, Exception failure) => LastError = new(code,
+        string.IsNullOrWhiteSpace(failure.Message) ? "Notification presentation failed." : failure.Message);
+
+    /// <summary>Samples live cards and cumulative pressure counters on the owning dispatcher.</summary>
+    public UiNotificationUsage GetUsage()
+    {
+        int running = 0, transient = 0, retained = 0;
+        foreach (var item in _notifications)
+        {
+            if (item.IsRunning) running++;
+            else if (item.Retained) retained++;
+            else transient++;
+        }
+        return new(running, transient, retained, _rejected, _evicted, _progressFrames);
+    }
     internal UiNotificationStyle Style { get; }
     internal IDispatcher Dispatcher => _host.Dispatcher;
 
@@ -21,6 +46,8 @@ public sealed partial class UiNotificationHost : IDisposable
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         Style = style ?? new();
+        ArgumentNullException.ThrowIfNull(Style.Policy);
+        Style.Policy.Validate();
         _topInset = topInset ?? (() => 0);
         InitializeNotifications();
         _host.Loaded += OnLoaded;
@@ -32,17 +59,32 @@ public sealed partial class UiNotificationHost : IDisposable
     private void OnLoaded(object? sender, EventArgs args)
     {
         _suspended = false;
-        _jobs?.Suspend(false);
-        if (_notifications.Any(item => item.NeedsProgressAnimation)) EnsureNotificationProgressTimer();
-        SyncFrameDemand();
+        RefreshPresentationAvailability();
     }
 
     private void OnUnloaded(object? sender, EventArgs args)
     {
         _suspended = true;
-        _jobs?.Suspend(true);
-        _notificationProgressTimer?.Stop();
-        FinishDisplayMotion();
+        RefreshPresentationAvailability();
+    }
+
+    private void RefreshPresentationAvailability()
+    {
+        bool paused = PresentationPaused;
+        _lastProgressFrame = null;
+        _jobs?.Suspend(paused);
+        if (paused)
+        {
+            _revealPending = null;
+            _notificationProgressTimer?.Stop();
+            foreach (var item in _notifications) item.SuspendExpiry();
+            FinishDisplayMotion();
+        }
+        else
+        {
+            foreach (var item in _notifications) item.ScheduleExpiry();
+            if (_notifications.Any(item => item.NeedsProgressAnimation)) EnsureNotificationProgressTimer();
+        }
         SyncFrameDemand();
     }
 
@@ -72,7 +114,7 @@ public sealed partial class UiNotificationHost : IDisposable
 
     internal void EnsureNotificationProgressTimer()
     {
-        if (_disposed || _suspended) return;
+        if (_disposed || PresentationPaused || ReducesMotion) return;
         if (_onFrameDemandChanged is not null)
         {
             SyncFrameDemand();
@@ -81,13 +123,25 @@ public sealed partial class UiNotificationHost : IDisposable
         if (_notificationProgressTimer is null)
         {
             _notificationProgressTimer = Dispatcher.CreateTimer();
-            _notificationProgressTimer.Interval = TimeSpan.FromMilliseconds(33);
+            _notificationProgressTimer.Interval = TimeSpan.FromSeconds(1d / Style.Policy.ProgressFramesPerSecond);
             _notificationProgressTimer.Tick += OnProgressTick;
         }
         if (!_notificationProgressTimer.IsRunning) _notificationProgressTimer.Start();
     }
 
+    internal void RefreshProgressDemand()
+    {
+        if (!_notifications.Any(item => item.NeedsProgressAnimation)) _notificationProgressTimer?.Stop();
+        SyncFrameDemand();
+    }
+
     private void OnProgressTick(object? sender, EventArgs args)
+    {
+        if (PresentationPaused || ReducesMotion || _disposed) { _notificationProgressTimer?.Stop(); return; }
+        if (!DrawProgress()) _notificationProgressTimer?.Stop();
+    }
+
+    private bool DrawProgress()
     {
         double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         bool active = false;
@@ -97,7 +151,8 @@ public sealed partial class UiNotificationHost : IDisposable
             active = true;
             item.TickProgress(now);
         }
-        if (!active) _notificationProgressTimer?.Stop();
+        if (active && _progressFrames < long.MaxValue) _progressFrames++;
+        return active;
     }
 
     internal UiNotificationCorner NotificationPosition { get; private set; } = UiNotificationCorner.TopLeft;
@@ -203,22 +258,86 @@ public sealed partial class UiNotificationHost : IDisposable
     public UiJobNotificationAdapter ObserveJobs(UiJobNotificationOptions? options = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _jobs ??= new(this, options ?? new(), _suspended);
+        return _jobs ??= new(this, options ?? new(), PresentationPaused);
     }
 
-    /// <summary>Shows a message or progress task and returns its UI-thread-owned handle.</summary>
-    public UiNotification ShowNotification(string title, string message, bool running = false)
+    /// <summary>Shows a message or progress task. Throws if admission is refused; use TryShowNotification for bounded bursts.</summary>
+    public UiNotification ShowNotification(string title, string message, bool running = false) =>
+        TryShowNotification(title, message, out var item, running) ? item
+            : throw new InvalidOperationException("Notification capacity or priority policy refused the card.");
+
+    /// <summary>Attempts to admit a card. Active operations are never evicted to make room.</summary>
+    /// <remarks>Priority affects completed retention, not resource scheduling. A refused card creates no visual tree.</remarks>
+    public bool TryShowNotification(string title, string message, [NotNullWhen(true)] out UiNotification? notification,
+        bool running = false, UiNotificationPriority priority = UiNotificationPriority.Normal)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var item = new UiNotification(this, title, message, running);
+        ArgumentNullException.ThrowIfNull(title);
+        ArgumentNullException.ThrowIfNull(message);
+        if (!Enum.IsDefined(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
+        notification = null;
+        if (running ? _notifications.Count(item => item.IsRunning) >= Style.Policy.MaximumRunning
+            : _notifications.Count(item => !item.IsRunning && !item.Retained) >= Style.Policy.MaximumTransient &&
+              !_notifications.Any(item => !item.IsRunning && !item.Retained && (int)item.Priority <= (int)priority))
+        {
+            if (_rejected < long.MaxValue) _rejected++;
+            return false;
+        }
+
+        var item = new UiNotification(this, title, message, running, priority);
         _notifications.Insert(0, item);
-        PlaceCard(item);
-        RefreshNotificationLayout();
-        item.AnimateEntrance();
-        RevealNotification(item);
-        if (!running) NotificationCompleted(item);
-        else item.ScheduleExpiry();
-        return item;
+        try
+        {
+            PlaceCard(item);
+            item.AnimateEntrance();
+            if (!running) NotificationCompleted(item);
+            else item.ScheduleExpiry();
+            RevealNotification(item);
+            notification = item;
+            return true;
+        }
+        catch (Exception failure)
+        {
+            try { RemoveCard(item); }
+            catch (Exception cleanup) { throw new AggregateException(failure, cleanup).Flatten(); }
+            throw;
+        }
+    }
+
+    /// <summary>Appends an event to a live transient card with the same explicit key, or admits a new card.</summary>
+    /// <remarks>Use on the owning UI thread. Keys are ordinal and scoped to this host, not inferred from titles.
+    /// Each call represents one event (including repeated item text). The newest title is used, priority can
+    /// only increase, and the expiry is restarted subject to hover and presentation pause. A closing card is
+    /// never revived. Only the configured number of recent lines is retained; this is not a durable event log.</remarks>
+    public bool TryAppendNotification(string key, string title, string item,
+        [NotNullWhen(true)] out UiNotification? notification,
+        UiNotificationPriority priority = UiNotificationPriority.Normal)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item);
+        if (!Enum.IsDefined(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
+        notification = null;
+        // The number of candidates is already bounded by the host policy. Keeping
+        // the key on its card avoids a separate registry retaining dismissed cards.
+        foreach (var existing in _notifications)
+        {
+            if (existing.IsDismissed || existing.Accumulation is not { } batch ||
+                !string.Equals(batch.Key, key, StringComparison.Ordinal)) continue;
+            batch.Append(item);
+            existing.RefreshAccumulation(batch.FormatTitle(title), batch.FormatMessage(), priority);
+            notification = existing;
+            return true;
+        }
+
+        var accumulation = new NotificationAccumulation(key, Style.Policy.MaximumAccumulatedItems);
+        accumulation.Append(item);
+        if (!TryShowNotification(accumulation.FormatTitle(title), accumulation.FormatMessage(),
+            out var created, priority: priority)) return false;
+        created.Accumulation = accumulation;
+        notification = created;
+        return true;
     }
 
     /// <summary>Positions the compact operation rail inside the window's reserved right-hand zone.</summary>
@@ -306,31 +425,64 @@ public sealed partial class UiNotificationHost : IDisposable
 
     internal void RevealNotification(UiNotification item)
     {
-        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(20), async () =>
+        if (_disposed || PresentationPaused || item.Removed || item.Removing) return;
+        _revealPending = item;
+        if (_revealScheduled) return;
+        _revealScheduled = true;
+        try
         {
-            if (item.Removed || item.Removing) return;
+            if (!Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(20), RevealLatest))
+                _revealScheduled = false;
+        }
+        catch (Exception failure)
+        {
+            _revealScheduled = false;
+            ReportError("notification.reveal", failure);
+        }
+        if (!_revealScheduled) _revealPending = null;
+    }
+
+    // One queued or in-flight reveal per host. A burst only replaces the pending target.
+    private async void RevealLatest()
+    {
+        var item = _revealPending;
+        _revealPending = null;
+        try
+        {
+            if (_disposed || PresentationPaused || item is null || item.Removed || item.Removing) return;
             var host = SplitFlow && item.IsMiniature ? _compactOverlay : _notificationOverlay;
-            if (host is null) return;
-            try { await host.ScrollToAsync(item.Card, ScrollToPosition.MakeVisible, false); }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-        });
+            if (host is not null) await host.ScrollToAsync(item.Card, ScrollToPosition.MakeVisible, false);
+        }
+        catch (Exception failure) { ReportError("notification.reveal", failure); }
+        finally
+        {
+            _revealScheduled = false;
+            if (_revealPending is { } next) RevealNotification(next);
+        }
     }
 
     internal void NotificationCompleted(UiNotification item)
     {
-        // Evictions are immediate to bound the number of live views even
-        // during a burst. User dismissals and expiry use the exit motion.
         if (SplitFlow && item.WasOperation)
         {
             _notifications.Remove(item);
             _notifications.Insert(0, item);
         }
-        foreach (var old in _notifications.Where(n => !n.IsRunning && !n.Retained).Skip(4).ToArray())
+        TrimCompleted(retained: false, Style.Policy.MaximumTransient);
+        TrimCompleted(retained: true, SplitFlow ? Style.Policy.MaximumRetained : Style.Policy.MaximumRetainedWithoutRail);
+        if (!item.Removed) item.ScheduleExpiry();
+        RefreshProgressDemand();
+    }
+
+    private void TrimCompleted(bool retained, int limit)
+    {
+        // Stable ordering retains the newest among cards of equal priority.
+        foreach (var old in _notifications.Where(n => !n.IsRunning && n.Retained == retained)
+            .OrderByDescending(n => n.Priority).Skip(limit).ToArray())
+        {
+            if (_evicted < long.MaxValue) _evicted++;
             RemoveCard(old);
-        foreach (var old in _notifications.Where(n => !n.IsRunning && n.Retained).Skip(SplitFlow ? 8 : 3).ToArray())
-            RemoveCard(old);
-        item.ScheduleExpiry();
-        SyncFrameDemand();
+        }
     }
 
     internal void RemoveNotification(UiNotification item)
@@ -343,13 +495,14 @@ public sealed partial class UiNotificationHost : IDisposable
     {
         if (item.Removed) return;
         item.Removed = true;
+        if (ReferenceEquals(_revealPending, item)) _revealPending = null;
         item.CancelMotions();
         _notifications.Remove(item);
         _notificationCards.Children.Remove(item.Card);
         _compactCards.Children.Remove(item.Card);
         _flightLayer?.Children.Remove(item.Card);
         RefreshNotificationLayout();
-        SyncFrameDemand();
+        RefreshProgressDemand();
     }
 
     /// <summary>Extra top inset, such as a title bar, may change while the window remains open.</summary>
@@ -358,6 +511,7 @@ public sealed partial class UiNotificationHost : IDisposable
     /// <summary>Removes every notification and cancels its visual timers.</summary>
     public void ClearNotifications()
     {
+        _revealPending = null;
         _jobs?.Clear();
         foreach (var item in _notifications.ToArray()) RemoveCard(item);
         _notificationProgressTimer?.Stop();

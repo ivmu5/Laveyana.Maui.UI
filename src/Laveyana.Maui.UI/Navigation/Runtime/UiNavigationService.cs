@@ -112,6 +112,7 @@ public sealed class UiNavigationService : IAsyncDisposable
 
     internal static bool InCommand => Current.Value?.Active == true;
     internal bool IsExecuting => ReferenceEquals(Current.Value?.Service, this);
+    internal bool IsClosing { get { lock (_gate) return _closing; } }
 
     /// <summary>Registers a named child under the root or another named scope.</summary>
     /// <remarks>The selection predicate runs on the window owner, must be pure, and includes the parent's active state.
@@ -225,7 +226,7 @@ public sealed class UiNavigationService : IAsyncDisposable
     private async Task<UiNavigationOutcome> ExecuteScopeCoreAsync(UiNavigationScope scope, UiInputRequest input,
         Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token)
     {
-        if (scope.IsClosing) return new(UiNavigationStatus.Cancelled, scope.Snapshot);
+        if (IsClosing || scope.IsClosing) return new(UiNavigationStatus.Cancelled, scope.Snapshot);
         var path = ActivePath;
         if (!IsOnPath(scope, path)) return new(UiNavigationStatus.Rejected, scope.Snapshot);
         var preflight = await Input.RouteCoreAsync(input, token, UiInputLayer.Focus, ValidatePath).ConfigureAwait(false);
@@ -269,7 +270,9 @@ public sealed class UiNavigationService : IAsyncDisposable
         return path;
     }
 
-    private UiInputOutcome? ValidatePath() => CapturePath().SequenceEqual(ActivePath) ? null
+    private UiInputOutcome? ValidatePath() => IsClosing
+        ? UiInputRouter.FromNavigation(new(UiNavigationStatus.Cancelled, Root.Snapshot))
+        : CapturePath().SequenceEqual(ActivePath) ? null
         : UiInputRouter.FromNavigation(new(UiNavigationStatus.Superseded, Root.Snapshot));
 
     internal async ValueTask<bool> IsPathCurrentAsync(CancellationToken token)

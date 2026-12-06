@@ -291,6 +291,31 @@ public sealed class NavigationServiceTests
         Assert.That(tabs.ActiveScope, Is.SameAs(first));
     }
 
+    [Test, Repeat(32)]
+    public async Task ManagedStopFromGuardPreventsPreparationEvenBeforeLinkedCancellationArrives()
+    {
+        var presenter = new Presenter();
+        var root = new UiNavigationScope(presenter);
+        await using var service = new UiNavigationService(new(new ImmediateDispatcher()), root);
+        await root.NavigateAsync(Page.At(1));
+        int prepared = 0;
+        presenter.Preparing = (_, _) =>
+        {
+            prepared++;
+            return ValueTask.CompletedTask;
+        };
+        presenter.Guard = (_, _) =>
+        {
+            service.RequestStop();
+            return ValueTask.FromResult(true);
+        };
+        var result = await service.NavigateAsync(Page.At(2)).WaitAsync(Deadline);
+        Assert.That(result.Status, Is.EqualTo(UiNavigationStatus.Cancelled));
+        Assert.That(prepared, Is.Zero);
+        await service.DisposeAsync().AsTask().WaitAsync(Deadline);
+        Assert.That(presenter.Closed, Is.EqualTo(1));
+    }
+
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private sealed class Presenter : IUiNavigationPresenter
