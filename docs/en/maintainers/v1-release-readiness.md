@@ -68,10 +68,9 @@ telemetry, crash reporting or automatic upload.
 - [ ] Review the public contracts and exported signatures. Update the examples and migration guide for any API changes.
 - [ ] Verify the integrated history before deleting branches.
 - [ ] Verify Trusted Publishing policies for the three IDs and the `nuget-release` environment.
-- [ ] After separate approval, assign the version, publish the GitHub Release, and verify all three NuGet packages. [Publishing](publishing.md)
+- [ ] After approval, assign the version, merge after readiness checks, and verify the automatically created GitHub Release and all three NuGet packages. [Publishing](publishing.md)
 
-Verify inspects candidate packages. An explicitly published GitHub Release triggers
-the publisher. [V1 integration](https://github.com/ivmu5/Laveyana.Maui.UI/pull/60)
+Verify inspects candidate packages. Successful Verify on the latest master commit triggers publication if the source version has no release tag. Manual release and retry remain supported. [V1 integration](https://github.com/ivmu5/Laveyana.Maui.UI/pull/60)
 
 ## Remaining scope
 
