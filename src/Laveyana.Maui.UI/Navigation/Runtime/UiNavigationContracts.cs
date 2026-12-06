@@ -211,7 +211,7 @@ public interface IUiNavigationActivation : IAsyncDisposable
     /// <summary>Applies the prepared presentation.</summary>
     ValueTask ApplyAsync(CancellationToken cancellationToken);
 
-    /// <summary>Restores the previous presentation after a failed apply.</summary>
+    /// <summary>Restores the previous presentation when apply fails or navigation is cancelled before commit.</summary>
     ValueTask RollbackAsync();
 
     /// <summary>Releases preparation resources and any replaced presentation after a successful apply.</summary>

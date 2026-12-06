@@ -55,6 +55,7 @@ public sealed class UiNavigationService : IAsyncDisposable
     private readonly CancellationToken _stopping;
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IDisposable _rootRoute, _homeRoute;
+    private readonly CancellationToken _ownerToken;
     private readonly CancellationTokenRegistration _ownerStopping;
     private bool _pumping, _executing, _closing, _ready;
     private Task? _shutdown;
@@ -77,6 +78,7 @@ public sealed class UiNavigationService : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.Capacity);
         VerifyOwner();
         _stopping = _stop.Token;
+        _ownerToken = ownerStopping;
         Input.AttachService(this);
         IDisposable? rootRoute = null, homeRoute = null;
         try
@@ -113,6 +115,8 @@ public sealed class UiNavigationService : IAsyncDisposable
     internal static bool InCommand => Current.Value?.Active == true;
     internal bool IsExecuting => ReferenceEquals(Current.Value?.Service, this);
     internal bool IsClosing { get { lock (_gate) return _closing; } }
+    internal bool IsCommandStopping => _ownerToken.IsCancellationRequested ||
+        (Current.Value is { } frame && ReferenceEquals(frame.Service, this) && frame.CallerToken.IsCancellationRequested) || IsClosing;
 
     /// <summary>Registers a named child under the root or another named scope.</summary>
     /// <remarks>The selection predicate runs on the window owner, must be pure, and includes the parent's active state.
@@ -226,7 +230,7 @@ public sealed class UiNavigationService : IAsyncDisposable
     private async Task<UiNavigationOutcome> ExecuteScopeCoreAsync(UiNavigationScope scope, UiInputRequest input,
         Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token)
     {
-        if (IsClosing || scope.IsClosing) return new(UiNavigationStatus.Cancelled, scope.Snapshot);
+        if (IsCommandStopping || scope.IsClosing) return new(UiNavigationStatus.Cancelled, scope.Snapshot);
         var path = ActivePath;
         if (!IsOnPath(scope, path)) return new(UiNavigationStatus.Rejected, scope.Snapshot);
         var preflight = await Input.RouteCoreAsync(input, token, UiInputLayer.Focus, ValidatePath).ConfigureAwait(false);
@@ -270,16 +274,18 @@ public sealed class UiNavigationService : IAsyncDisposable
         return path;
     }
 
-    private UiInputOutcome? ValidatePath() => IsClosing
+    private UiInputOutcome? ValidatePath() => IsCommandStopping
         ? UiInputRouter.FromNavigation(new(UiNavigationStatus.Cancelled, Root.Snapshot))
         : CapturePath().SequenceEqual(ActivePath) ? null
         : UiInputRouter.FromNavigation(new(UiNavigationStatus.Superseded, Root.Snapshot));
 
     internal async ValueTask<bool> IsPathCurrentAsync(CancellationToken token)
     {
-        bool valid = false;
-        await Input.Owner.InvokeAsync(() => valid = ValidatePath() is null, token).ConfigureAwait(false);
-        return valid;
+        UiInputOutcome? invalidation = null;
+        await Input.Owner.InvokeAsync(() => invalidation = ValidatePath(), token).ConfigureAwait(false);
+        if (invalidation?.Navigation?.Status == UiNavigationStatus.Cancelled)
+            throw new OperationCanceledException("Navigation is closing.", token);
+        return invalidation is null;
     }
 
     internal async Task<UiNavigationOutcome> ExecuteDeferredAsync(UiNavigationScope scope,
@@ -371,7 +377,8 @@ public sealed class UiNavigationService : IAsyncDisposable
         bool start = false;
         lock (_gate)
         {
-            if (_closing || token.IsCancellationRequested) return new(UiNavigationStatus.Cancelled, snapshotOwner.Snapshot);
+            if (_closing || _ownerToken.IsCancellationRequested || token.IsCancellationRequested)
+                return new(UiNavigationStatus.Cancelled, snapshotOwner.Snapshot);
             if (!_ready) return new(UiNavigationStatus.Failed, snapshotOwner.Snapshot, new("navigation.initializing", "Configure the service before submitting commands."));
             if (_options.SupersedePendingNavigations && supersede is not null && _queue.Count > 0 &&
                 _queue[^1].Supersede == supersede)
@@ -431,11 +438,12 @@ public sealed class UiNavigationService : IAsyncDisposable
     private async Task<UiNavigationOutcome> ExecutePendingAsync(Pending pending)
     {
         var previous = Current.Value;
-        var frame = new CommandFrame(this);
+        var frame = new CommandFrame(this, pending.Token);
         Current.Value = frame;
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopping, pending.Token);
+            if (IsCommandStopping) return new(UiNavigationStatus.Cancelled, pending.Owner.Snapshot);
             linked.Token.ThrowIfCancellationRequested();
             await Input.Owner.InvokeAsync(() => frame.Path = CapturePath(), linked.Token).ConfigureAwait(false);
             return await pending.Execute(linked.Token).ConfigureAwait(false);
@@ -535,13 +543,14 @@ public sealed class UiNavigationService : IAsyncDisposable
         if (Input.Owner.IsDispatchRequired) throw new InvalidOperationException("Configure navigation on the window dispatcher.");
     }
 
-    private sealed class CommandFrame(UiNavigationService owner)
+    private sealed class CommandFrame(UiNavigationService owner, CancellationToken callerToken = default)
     {
         private UiNavigationService? _owner = owner;
         internal UiNavigationService? Service => Volatile.Read(ref _owner);
         internal bool Active => Service is not null;
+        internal CancellationToken CallerToken = callerToken;
         internal Node[] Path = [];
-        internal void Close() { Path = []; Volatile.Write(ref _owner, null); }
+        internal void Close() { Volatile.Write(ref _owner, null); CallerToken = default; Path = []; }
     }
 
     private sealed class Pending(Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token,

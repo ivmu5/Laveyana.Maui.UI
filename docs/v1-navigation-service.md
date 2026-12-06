@@ -59,7 +59,10 @@ successful scope transition and executes it after cleanup inside the same comman
 not a separate queue. RequestStop closes admission and signals cancellation;
 external DisposeAsync joins the pump and all scopes. Application callbacks must
 cooperate with cancellation. UiWorkspaceWindow.UseNavigation owns this lifetime
-and joins it before detaching its visual tree.
+and joins it before detaching its visual tree. Caller and owner cancellation are
+checked directly at the commit boundary, even if linked cancellation callbacks
+are still pending. If a presenter has already applied the view, cancellation
+before publication rolls back the activation and preserves the previous history.
 
 Source/gesture remain available to transient input handlers. Platform fallback for
 native Android Back is still provided by the adapter. Unhandled mouse Back and Escape no longer trigger Android's native exit fallback. Custom raw routers, direct
