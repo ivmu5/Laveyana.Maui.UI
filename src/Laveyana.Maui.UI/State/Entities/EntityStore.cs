@@ -239,6 +239,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             if (entry.TrackedCore is { } tracked && tracked.TryGetTarget(out var core))
             {
                 entry.TrackedSnapshot = core.CaptureSnapshot();
+                entry.TrackedRevision = entry.TrackedSnapshot.Revision;
                 SignalDirty(entry);
             }
             long now = ObserveTime(sample);
@@ -272,6 +273,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             if (!_registry.TryGetValue(key, out var entry) || entry.DirtyTicket != ticket) return false;
             entry.DirtyTicket = 0;
             _trackedDirty.Remove(entry);
+            entry.TrackedSnapshot = null;
             long now = ObserveTime(sample);
             Retain(entry, entry.Strong!, now);
             Maintain(now);
@@ -358,7 +360,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         if (core is not null)
         {
             var initial = core.CaptureSnapshot();
-            entry.TrackedSnapshot = initial;
+            entry.TrackedRevision = initial.Revision;
             entry.TrackedCore = new(core);
             var weakStore = new WeakReference<EntityStore<TKey, TEntity>>(this);
             // Capture only the weak store and registry entry, not a second strong entity reference.
@@ -371,10 +373,14 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             var latest = core.CaptureSnapshot();
             if (latest.Revision != initial.Revision)
             {
-                entry.TrackedSnapshot = latest;
+                entry.TrackedRevision = latest.Revision;
                 entry.DirtyTicket = checked(++_dirtyTicket);
             }
-            if (entry.DirtyTicket != 0) SignalDirty(entry);
+            if (entry.DirtyTicket != 0)
+            {
+                entry.TrackedSnapshot = latest;
+                SignalDirty(entry);
+            }
         }
         Retain(entry, entity, now);
     }
@@ -384,7 +390,8 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         lock (_gate)
         {
             if (_disposed || !entry.TryGetTarget(out var entity) ||
-                snapshot.Revision <= entry.TrackedSnapshot!.Revision) return;
+                snapshot.Revision <= entry.TrackedRevision) return;
+            entry.TrackedRevision = snapshot.Revision;
             entry.TrackedSnapshot = snapshot;
             entry.DirtyTicket = checked(++_dirtyTicket);
             // No clock, user callbacks or queue locks on the model's commit path.
@@ -641,6 +648,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
         internal int Leases;
         internal long LastAccess;
         internal long DirtyTicket;
+        internal long TrackedRevision;
         internal UiStateSnapshot? TrackedSnapshot;
         internal WeakReference<ObservableStateCore>? TrackedCore;
         internal Action<UiStateChangeSet>? CommitObserver;

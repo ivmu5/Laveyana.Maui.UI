@@ -21,7 +21,7 @@ public sealed class AutomaticPersistenceTests
             Assert.That(store.StrongCount, Is.Zero);
             model.Progress = 7;
             Assert.That(store.TrackedDirtyCount, Is.Zero);
-            using var observer = ((IObservableState)model).Subscribe(_ =>
+            using var observer = ((IObservableState)model).Subscribe(change =>
             {
                 Assert.That(store.TryGetDirtyTicket(1, out _), Is.True);
                 throw new InvalidOperationException("User observer failed.");
