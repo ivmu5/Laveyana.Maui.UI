@@ -66,6 +66,33 @@ public sealed class UiWorkspaceFactory
         return AttachCore(window, page, dispatcher, windowScope, closeOnDestroying: false);
     }
 
+    /// <summary>Attaches a workspace inside an existing window's empty content host, with explicit shutdown ownership.</summary>
+    /// <remarks>
+    /// Use for an application-owned visual shell that must remain above the workspace in the
+    /// visual tree. The host must already belong to the supplied window's ContentPage.
+    /// The caller transfers the exclusive active window scope exactly as with AttachOwned;
+    /// no native Destroying handler is registered. Dispose before removing the host or
+    /// releasing its window scope. The surrounding page and shell remain application-owned.
+    /// </remarks>
+    public UiWorkspaceWindow AttachOwnedIn(Window window, UiScope windowScope, ContentView host, IUiDispatcher? owner = null)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        ArgumentNullException.ThrowIfNull(windowScope);
+        ArgumentNullException.ThrowIfNull(host);
+        if (windowScope.Kind != UiScopeKind.Window)
+            throw new ArgumentException("An existing window scope is required.", nameof(windowScope));
+        if (window.Page is not ContentPage page || host.Content is not null)
+            throw new ArgumentException("An empty host in a ContentPage is required.", nameof(host));
+        owner ??= new MauiUiDispatcher(window.Dispatcher);
+        if (owner.IsDispatchRequired) throw new InvalidOperationException("Attach the workspace on its window dispatcher.");
+        Element? ancestor = host;
+        while (ancestor is not null && !ReferenceEquals(ancestor, page)) ancestor = ancestor.Parent;
+        if (ancestor is null)
+            throw new ArgumentException("The host must belong to the supplied window's page.", nameof(host));
+        _ = windowScope.Services;
+        return AttachCore(window, page, owner, windowScope, closeOnDestroying: false, embeddedHost: host);
+    }
+
     private static (ContentPage Page, IUiDispatcher Dispatcher) ValidateWindow(Window window, IUiDispatcher? owner)
     {
         ArgumentNullException.ThrowIfNull(window);
@@ -76,9 +103,9 @@ public sealed class UiWorkspaceFactory
         return (page, owner);
     }
 
-    private UiWorkspaceWindow AttachCore(Window window, ContentPage page, IUiDispatcher owner, UiScope scope, bool closeOnDestroying)
+    private UiWorkspaceWindow AttachCore(Window window, ContentPage page, IUiDispatcher owner, UiScope scope, bool closeOnDestroying, ContentView? embeddedHost = null)
     {
-        var host = new UiWorkspaceWindow(_definition, window, page, owner, scope, closeOnDestroying);
+        var host = new UiWorkspaceWindow(_definition, window, page, owner, scope, closeOnDestroying, embeddedHost);
         try { host.Attach(); }
         catch
         {
@@ -94,6 +121,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 {
     private readonly UiWorkspaceDefinition _definition;
     private readonly ContentPage _page;
+    private readonly ContentView? _embeddedHost;
     private readonly IUiDispatcher _owner;
     private readonly bool _closeOnDestroying;
     private readonly WorkspaceApplier _layout = new();
@@ -117,10 +145,11 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
     private volatile bool _closing;
     private bool _closed;
 
-    internal UiWorkspaceWindow(UiWorkspaceDefinition definition, Window window, ContentPage page, IUiDispatcher owner, UiScope scope, bool closeOnDestroying)
+    internal UiWorkspaceWindow(UiWorkspaceDefinition definition, Window window, ContentPage page, IUiDispatcher owner, UiScope scope, bool closeOnDestroying, ContentView? embeddedHost = null)
     {
         _definition = definition;
         _page = page;
+        _embeddedHost = embeddedHost;
         _owner = owner;
         _closeOnDestroying = closeOnDestroying;
         Context = new(window, scope);
@@ -406,7 +435,8 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
 
     internal void Attach()
     {
-        _page.Content = Root;
+        if (_embeddedHost is { } host) host.Content = Root;
+        else _page.Content = Root;
         Root.SizeChanged += OnSizeChanged;
         if (_closeOnDestroying) Context.Window.Destroying += OnDestroying;
     }
@@ -651,7 +681,11 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         if (surface is not null) Attempt(failures, () => Root.Children.Remove(surface));
         Attempt(failures, () => theme?.Dispose());
         _layout.Clear(failures, ReleaseView);
-        if (ReferenceEquals(_page.Content, Root)) Attempt(failures, () => _page.Content = null);
+        if (_embeddedHost is { } host)
+        {
+            if (ReferenceEquals(host.Content, Root)) Attempt(failures, () => host.Content = null);
+        }
+        else if (ReferenceEquals(_page.Content, Root)) Attempt(failures, () => _page.Content = null);
         CurrentLayout = null;
         if (_pageOptions?.Title is not null) TrySetTitle(_titleBeforeOverride);
         _pageOptions = null;
