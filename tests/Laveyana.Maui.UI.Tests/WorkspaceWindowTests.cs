@@ -362,7 +362,7 @@ public sealed class WorkspaceWindowTests
     }
 
     [Test]
-    public async Task ReplacingAnActivePageSectionRollsBackItsDetachedFrameAndTitleOnFailure()
+    public async Task ReplacingAnActivePageSectionRollsBackItsDetachedFrameAndTitleOnAttachmentFailure()
     {
         await using var services = Host();
         await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
@@ -379,11 +379,11 @@ public sealed class WorkspaceWindowTests
         var parent = (Grid)frame.Parent!;
         var plan = workspace.CurrentLayout;
         bool fail = true;
-        workspace.Context.Window.PropertyChanged += (_, change) =>
+        parent.ChildAdded += (_, _) =>
         {
-            if (!fail || change.PropertyName != nameof(Window.Title)) return;
+            if (!fail) return;
             fail = false;
-            throw new InvalidOperationException("title change failed");
+            throw new InvalidOperationException("section attachment failed");
         };
         var page = new UiWorkspacePageOptions { Title = "next" }.Section(Editor, next);
         Assert.That(workspace.SetPage(page).Status, Is.EqualTo(UiResultStatus.Failed));
@@ -396,6 +396,47 @@ public sealed class WorkspaceWindowTests
         Assert.That(first.Parent, Is.Null);
         Assert.That(workspace.SetPage(null).Status, Is.EqualTo(UiResultStatus.Succeeded));
         Assert.That(workspace.Context.Window.Title, Is.EqualTo("base"));
+    }
+
+    [Test]
+    public async Task NativeTitleObserverFailureDoesNotRejectCommittedSectionsOrQueueMoreTitleWrites()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var original = new Label();
+        var first = new Label();
+        var second = new Label();
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => original)
+            .Fallback("default", profile => profile.Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition)
+            .Attach(new Window(new ContentPage()) { Title = "base" }, application, new InlineDispatcher());
+        Assert.That(workspace.Resize(Viewport(600, 500)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions { Title = "first" }.Section(Editor, first)).Status,
+            Is.EqualTo(UiResultStatus.Succeeded));
+        int titleChanges = 0;
+        workspace.Context.Window.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName != nameof(Window.Title)) return;
+            titleChanges++;
+            throw new InvalidOperationException("title subscriber failed");
+        };
+
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions { Title = "second" }.Section(Editor, second)).Status,
+            Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.FindView(Editor), Is.SameAs(second));
+        Assert.That(first.Parent, Is.Null);
+        Assert.That(second.Parent, Is.Not.Null);
+        Assert.That(workspace.LastError?.Code, Is.EqualTo("workspace.title"));
+        Assert.That(titleChanges, Is.EqualTo(1));
+        Assert.That(workspace.Context.Window.Title, Is.EqualTo("second"));
+
+        Assert.That(workspace.SetPage(null).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.FindView(Editor), Is.SameAs(original));
+        Assert.That(second.Parent, Is.Null);
+        Assert.That(workspace.LastError?.Code, Is.EqualTo("workspace.title"));
+        Assert.That(titleChanges, Is.EqualTo(1));
+        await workspace.DisposeAsync();
+        Assert.That(workspace.Context.Scope.Stopping.IsCancellationRequested, Is.True);
     }
 
     private static UiWorkspaceBuilder StandardBuilder(Func<UiWorkspaceServices, Label> editor, Func<Grid>? groupFactory = null) => new UiWorkspaceBuilder()

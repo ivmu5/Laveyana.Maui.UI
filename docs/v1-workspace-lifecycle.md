@@ -42,8 +42,16 @@ Only the active page's section frames remain in the workspace. On replacement or
 collapse the page view is detached; a cached page can reattach the same view. The
 window's permanent slot instance is preserved and restored when the override ends.
 A rejected layout leaves the previous plan, parents and title intact when rollback
-succeeds. Animation, layout observers and notification placement failures after
-commit are reported through LastError, not as a rejected commit.
+succeeds. The native window title is applied only after a layout commit (or acceptance
+of pre-measurement page options). A throwing MAUI property observer can leave
+BindableObject's internal setter state unusable; title updates are therefore a
+best-effort presentation side effect, not a transactional mutation. The first
+exception or title readback mismatch is reported as workspace.title and disables
+further library title writes for that workspace. Navigation and section layout
+remain available; recreating the window is required to restore reliable title
+updates after this fault. Application property observers should not throw.
+Animation, layout observers and notification placement failures after commit
+are reported through LastError, not as a rejected commit.
 
 Use context.TrackVisual(slot, activity) (or a state subscription) for work that should
 pause when its section is collapsed/hidden, the page is inactive, or the window
