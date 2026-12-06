@@ -563,6 +563,84 @@ public sealed class UiJobSchedulerTests
         Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
     }
 
+    [Test, Category("Stress")]
+    public async Task RepeatedBoundedAdmissionCancellationAndProfileChangesReturnEveryPermit()
+    {
+        const int rounds = 16, batchSize = 64;
+        using var resources = new UiResourceCoordinator(new(new(0, 1, 1)));
+        await using var scheduler = new UiJobScheduler(resources, capacity: batchSize);
+        await using var group = scheduler.CreateGroup(Group);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        int active = 0, succeeded = 0, cancelled = 0;
+        var executed = new int[rounds * batchSize];
+
+        for (int round = 0; round < rounds; round++)
+        {
+            resources.UpdateProfile(new(new(0, 1, 1)));
+            int budget = round % 2 == 0 ? 1 : 4;
+            int observedPeak = 0;
+            var jobs = new UiJobHandle<int>[batchSize];
+            // Zero budget makes admission and cancellation deterministic, regardless of ThreadPool timing.
+            await Task.WhenAll(Enumerable.Range(0, batchSize).Select(index => Task.Run(() =>
+            {
+                int id = round * batchSize + index;
+                jobs[index] = group.Submit(Cpu, async context =>
+                {
+                    int current = Interlocked.Increment(ref active);
+                    try
+                    {
+                        int old;
+                        do { old = Volatile.Read(ref observedPeak); }
+                        while (current > old && Interlocked.CompareExchange(ref observedPeak, current, old) != old);
+                        if (current > budget) throw new InvalidOperationException("CPU budget exceeded.");
+                        Interlocked.Increment(ref executed[id]);
+                        await Task.Yield();
+                        context.Stopping.ThrowIfCancellationRequested();
+                        return id;
+                    }
+                    finally { Interlocked.Decrement(ref active); }
+                });
+            }, deadline.Token))).WaitAsync(deadline.Token);
+
+            Assert.That(() => group.Submit(Cpu, _ => ValueTask.FromResult(-1)), Throws.TypeOf<InvalidOperationException>());
+            for (int i = 0; i < jobs.Length; i++)
+            {
+                if (i % 4 == 0) jobs[i].RequestCancellation();
+                else if (i % 3 == 0) scheduler.SetPriority(jobs[i], UiResourcePriority.High);
+            }
+            // Join cancelled jobs before reopening the budget so none can execute their callback.
+            await Task.WhenAll(jobs.Where((_, i) => i % 4 == 0)
+                .Select(job => job.WaitAsync().AsTask())).WaitAsync(deadline.Token);
+
+            resources.UpdateProfile(new(new(budget, 1, 1)));
+            var results = await Task.WhenAll(jobs.Select(job => job.WaitAsync().AsTask())).WaitAsync(deadline.Token);
+            for (int i = 0; i < results.Length; i++)
+            {
+                int id = round * batchSize + i;
+                if (i % 4 == 0)
+                {
+                    Assert.That(results[i].Status, Is.EqualTo(UiResultStatus.Cancelled), $"job {id}");
+                    Assert.That(executed[id], Is.Zero);
+                    cancelled++;
+                }
+                else
+                {
+                    Assert.That(results[i].Status, Is.EqualTo(UiResultStatus.Succeeded), results[i].Error?.Message);
+                    Assert.That(results[i].Value, Is.EqualTo(id));
+                    Assert.That(executed[id], Is.EqualTo(1));
+                    succeeded++;
+                }
+            }
+            Assert.That(observedPeak, Is.InRange(1, budget));
+            Assert.That(active, Is.Zero);
+            Assert.That(resources.GetUsage(), Is.EqualTo(new UiResourceUsage()));
+            Assert.That(scheduler.GetUsage(), Is.EqualTo(new UiJobUsage(0, 0, 0, batchSize)));
+        }
+        TestContext.WriteLine($"Jobs: {succeeded} succeeded, {cancelled} cancelled; {started.Elapsed.TotalMilliseconds:F1} ms");
+        Assert.That(succeeded + cancelled, Is.EqualTo(rounds * batchSize));
+    }
+
     private static UiResourceCoordinator CreateResources() => new(new(new(1, 1, 1)));
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static Task<UiResult<T>> Result<T>(UiJobHandle<T> job) => job.WaitAsync().AsTask().WaitAsync(Timeout);

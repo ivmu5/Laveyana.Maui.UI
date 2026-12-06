@@ -351,6 +351,8 @@ With a loader, clean and unleased entities are eligible for LRU and idle TTL evi
 
 [Input and rendering reliability (S07)](docs/v1-input-rendering.md) describes Escape routing and isolated frame faults.
 
+[Stress and device verification (S08)](docs/v1-stress-device-verification.md) documents deterministic stress workloads and outstanding physical-device acceptance.
+
 ### RAM transactions and persistence
 
 Use one `UiRamContext` on the owner of the participating models and collections. Stage model values with typed keys and edit isolated collection drafts. The context checks revisions and invariants before publishing the group.

@@ -348,6 +348,58 @@ public sealed class ObservableCollectionViewTests
         }
     }
 
+    [Test, Category("Stress")]
+    public void HundredThousandItemsInTwoIndependentViewsStayEquivalentAfterEdits()
+    {
+        const int count = 100_000, edits = 64;
+        var random = new Random(807);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var tracks = Enumerable.Range(0, count).Select(i => new ObservableTrack
+            { TrackId = i, Rank = i % 1000, Visible = i % 3 != 0 }).ToArray();
+        var source = new UiObservableCollection<ObservableTrack>(tracks);
+        int predicates = 0, comparisons = 0;
+        using var ascending = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = item => { predicates++; return item.Visible; },
+            Sort = Comparer<ObservableTrack>.Create((a, b) => { comparisons++; return a.Rank.CompareTo(b.Rank); }),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank).On(ObservableTrack.ObservableKeys.Visible),
+        });
+        using var descending = new UiCollectionView<ObservableTrack>(source, new()
+        {
+            Filter = static item => !item.Visible,
+            Sort = Comparer<ObservableTrack>.Create(static (a, b) => b.Rank.CompareTo(a.Rank)),
+            Dependencies = new UiCollectionDependencies().On(ObservableTrack.ObservableKeys.Rank).On(ObservableTrack.ObservableKeys.Visible),
+        });
+        var construction = clock.Elapsed;
+        predicates = comparisons = 0;
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        clock.Restart();
+        for (int i = 0; i < edits; i++)
+        {
+            var track = tracks[random.Next(count)];
+            if (i % 2 == 0) track.Rank += 1001;
+            else track.Visible = !track.Visible;
+        }
+        var elapsed = clock.Elapsed;
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Assert.That(predicates, Is.EqualTo(edits));
+        Assert.That(comparisons, Is.LessThanOrEqualTo(edits * 18));
+        Assert.That(ascending.Select(item => item.TrackId).SequenceEqual(tracks.Where(item => item.Visible)
+            .OrderBy(item => item.Rank).Select(item => item.TrackId)), Is.True);
+        Assert.That(descending.Select(item => item.TrackId).SequenceEqual(tracks.Where(item => !item.Visible)
+            .OrderByDescending(item => item.Rank).Select(item => item.TrackId)), Is.True);
+        Assert.That(ascending.Count + descending.Count, Is.EqualTo(count));
+        TestContext.WriteLine($"Projection: {count} items, 2 views, construction {construction.TotalMilliseconds:F1} ms; {edits} edits {elapsed.TotalMilliseconds:F1} ms, {allocated / (double)edits:F1} B/edit, {comparisons} ascending comparisons");
+        ascending.Dispose();
+        descending.Dispose();
+        // Mutations after disposal must not invoke the old filters or comparers.
+        predicates = comparisons = 0;
+        tracks[0].Rank++;
+        tracks[0].Visible = !tracks[0].Visible;
+        Assert.That(predicates, Is.Zero);
+        Assert.That(comparisons, Is.Zero);
+    }
+
     private sealed class QueueDispatcher : IUiDispatcher
     {
         private readonly Queue<Action> _callbacks = new();
