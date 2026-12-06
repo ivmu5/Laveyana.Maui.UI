@@ -19,13 +19,28 @@ V1 version in a separate, explicitly authorized version PR.
 | Input, overlays and notifications | UiInputRouter, UiInputRequest, UiNotificationHost, UiJobNotificationAdapter | Back vs Cancel, gestures, bounded job cards and explicit capacity rejection |
 | Rendering and diagnostics | UiFrameScheduler, UiAnimationCoordinator, UiDiagnosticBuffer | Visibility, frame fault isolation, bounded metadata export |
 
-This is a contract inventory, not an exhaustive generated binary API baseline.
-The packaged managed, trimmed and AOT consumer and platform compile smokes are
-the existing compatibility evidence. Before claiming API freeze, review the
-actual exported signatures and establish a baseline from the accepted V1 build.
-Do not promise compatibility with all major-zero consumers: S01, S05, S07
-intentionally tightened ownership, rollback and Escape behavior. See the migration
-notes and individual stage documents.
+Verify exports a machine-readable API inventory from the three inspected
+candidate archives. Download the `candidate-api-surface` artifact for the
+accepted commit and retain its `api-surface.json` for comparison. The inventory
+records each target framework, exported types, base types, interfaces, signatures,
+access modifiers, generic constraints, optional parameter defaults and metadata
+attributes. The `GeneratorContracts` section holds the exported runtime types in
+`Laveyana.Maui.UI.State.Generated` that generated code uses. The same candidate
+archives feed the package inspection and the inventory.
+
+To reproduce the inventory from the verified archives, put the three packages
+under `artifacts/candidate` and run the exporter from the repository root.
+
+```sh
+dotnet run --project tools/ApiSnapshot/ApiSnapshot.csproj -c Release -- artifacts/candidate artifacts/api-surface.json "$(git rev-parse HEAD)"
+```
+
+Compare matching assemblies and target frameworks between snapshots. Use the
+packaged managed, trimmed and AOT consumer and platform compile smokes to exercise
+compatibility with the retained contract. The inventory describes metadata.
+Runtime behavior and existing consumer integration still require their own checks.
+S01, S05 and S07 tightened ownership, rollback and Escape behavior. See the migration
+notes and individual stage documents for those changes.
 
 Concrete generated models can use CaptureSnapshot(), BeginUpdate(), Subscribe()
 and GetRevision() via UiObservableStateExtensions in the State namespace; these
