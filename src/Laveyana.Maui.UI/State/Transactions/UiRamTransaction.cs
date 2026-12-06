@@ -45,6 +45,7 @@ public sealed class UiRamTransaction : IDisposable
         EnsureActive();
         ArgumentNullException.ThrowIfNull(collection);
         ArgumentNullException.ThrowIfNull(edit);
+        collection.VerifyAccess();
         bool staged = _participants.TryGetValue(collection, out var existing);
         var participant = staged ? (CollectionEdit<T>)existing! : new CollectionEdit<T>(collection);
         var draft = staged ? participant.Draft.CloneCommitted() : participant.Draft;

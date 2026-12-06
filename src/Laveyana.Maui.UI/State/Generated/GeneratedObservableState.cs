@@ -24,9 +24,9 @@ public abstract class GeneratedObservableState : IObservableState
     private volatile bool _initialized;
 
     /// <summary>Creates the state of a generated model and optionally forwards notifications through its existing event.</summary>
-    protected GeneratedObservableState(object sender, Action<Registration> register, IObservablePropertyChangedPublisher? publisher)
+    protected GeneratedObservableState(object sender, Action<Registration> register, IObservablePropertyChangedPublisher? publisher, UiStateOwner owner)
     {
-        _core = new(sender);
+        _core = new(sender, owner ?? throw new ArgumentNullException(nameof(owner)));
         _register = register;
         if (publisher is not null)
             _core.PropertyChanged += (_, change) => publisher.PublishObservablePropertyChanged(change);
@@ -71,6 +71,7 @@ public abstract class GeneratedObservableState : IObservableState
     private ObservableStateCore InitializedCore()
     {
         if (_initialized) return _core;
+        _core.VerifyAccess();
         int thread = Environment.CurrentManagedThreadId;
         lock (_initializationGate)
         {

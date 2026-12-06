@@ -7,7 +7,8 @@ namespace Laveyana.Maui.UI.State;
 internal sealed class ObservableStateCore : IObservableState
 {
     private readonly object _sender;
-    private readonly IUiDispatcher? _owner;
+    private readonly UiStateOwner _owner;
+    private PropertyChangedEventHandler? _propertyChanged;
     private readonly Dictionary<string, ObservableProperty> _properties = new(StringComparer.Ordinal);
     private readonly List<ObservableProperty> _computed = new();
     private readonly Dictionary<ObservableProperty, OriginalValue> _original = new();
@@ -23,11 +24,15 @@ internal sealed class ObservableStateCore : IObservableState
     private bool _restoring;
 
     internal ObservableStateCore(object? sender = null, IUiDispatcher? owner = null) =>
-        (_sender, _owner) = (sender ?? this, owner);
+        (_sender, _owner) = (sender ?? this, UiStateOwner.Capture(owner));
 
     internal object Sender => _sender;
 
-    public event PropertyChangedEventHandler? PropertyChanged;
+    public event PropertyChangedEventHandler? PropertyChanged
+    {
+        add { VerifyAccess(); _propertyChanged += value; }
+        remove { VerifyAccess(); _propertyChanged -= value; }
+    }
 
     public long Revision => CaptureSnapshot().Revision;
 
@@ -86,7 +91,11 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal ObservableProperty ResolveProperty(string name) => _properties[name];
 
-    internal T ReadComputed<T>(UiKey<T> key) => ResolveProperty(key).Value;
+    internal T ReadComputed<T>(UiKey<T> key)
+    {
+        VerifyAccess();
+        return ResolveProperty(key).Value;
+    }
 
     internal void SetGenerated<T>(UiKey<T> key, ref T backingField, T value)
     {
@@ -137,8 +146,7 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal void VerifyAccess()
     {
-        if (_owner is { IsDispatchRequired: true })
-            throw new InvalidOperationException("Observable state mutations and subscriptions must use the owning context.");
+        _owner.VerifyAccess();
     }
 
     internal void Remove(ObservableSubscription subscription) =>
@@ -164,6 +172,7 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal ObservableProperty<T> TransactionProperty<T>(UiKey<T> key)
     {
+        VerifyAccess();
         var property = ResolveProperty(key);
         if (!property.IsTransactionWritable)
             throw new ArgumentException("Only generated properties with a set accessor can be staged.", nameof(key));
@@ -278,7 +287,7 @@ internal sealed class ObservableStateCore : IObservableState
             {
                 _subscriptions.RemoveAll(static reference => !reference.TryGetTarget(out _));
                 var subscriptions = _subscriptions.ToArray();
-                if (PropertyChanged is { } propertyChanged)
+                if (_propertyChanged is { } propertyChanged)
                 {
                     var handlers = propertyChanged.GetInvocationList();
                     if (next.IsInvalidation) Raise(handlers, new PropertyChangedEventArgs(null), ref failures);

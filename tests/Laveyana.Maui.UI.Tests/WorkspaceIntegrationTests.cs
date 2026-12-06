@@ -22,11 +22,12 @@ public sealed class WorkspaceIntegrationTests
     public async Task SharedJobResultsResumeInHiddenWindowsAndEachWindowKeepsItsOwnHistory()
     {
         var groupKey = new UiKey<UiResourceGroup>("integration.resources");
-        var state = new IntegrationState();
+        var dispatcher = new ImmediateDispatcher();
+        // This deterministic test dispatcher represents one logical, serialized UI context.
+        var state = new UiStateOwner(dispatcher).Create(() => new IntegrationState());
         IObservableState observable = state;
         var home = new UiPageKey<int>("integration.home");
         var choose = new UiPageKey<int>("integration.choose");
-        var dispatcher = new ImmediateDispatcher();
         await using var services = new ServiceCollection().AddLaveyanaDiagnosticBuffer()
             .AddLaveyanaResources(new(new(1, 1, 1))).AddLaveyanaJobs().BuildServiceProvider();
         await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();

@@ -9,7 +9,7 @@ namespace Laveyana.Maui.UI.State.Collections;
 public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T>, INotifyCollectionChanged, INotifyPropertyChanged
 {
     private readonly Guid _identity = Guid.NewGuid();
-    private readonly IUiDispatcher? _owner;
+    private readonly UiStateOwner _owner;
     private readonly int _detailLimit;
     private readonly CollectionNotifications<T> _notifications;
     private List<UiCollectionEntry<T>> _entries;
@@ -25,7 +25,7 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
 
     /// <summary>Creates a collection and assigns each initial item its own identity.</summary>
     /// <param name="items">The initial items, in source order.</param>
-    /// <param name="owner">An optional dispatcher used to verify ownership.</param>
+    /// <param name="owner">An optional dispatcher. Otherwise use the current construction owner or creating thread.</param>
     /// <param name="notifications">The supported shape of standard .NET notifications.</param>
     /// <param name="detailLimit">The maximum number of entry changes retained in a detail batch.</param>
     public UiObservableCollection(IEnumerable<T>? items = null, IUiDispatcher? owner = null,
@@ -33,7 +33,7 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(detailLimit);
         if (!Enum.IsDefined(notifications)) throw new ArgumentOutOfRangeException(nameof(notifications));
-        _owner = owner;
+        _owner = UiStateOwner.Capture(owner);
         _detailLimit = detailLimit;
         VerifyAccess();
         _notifications = new(this, notifications);
@@ -54,22 +54,22 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
     /// <summary>Occurs after a committed collection change. MAUI-compatible event shapes are used by default.</summary>
     public event NotifyCollectionChangedEventHandler? CollectionChanged
     {
-        add => _notifications.CollectionChanged += value;
-        remove => _notifications.CollectionChanged -= value;
+        add { VerifyAccess(); _notifications.CollectionChanged += value; }
+        remove { VerifyAccess(); _notifications.CollectionChanged -= value; }
     }
 
     /// <summary>Occurs when the count or an indexed value changes.</summary>
     public event PropertyChangedEventHandler? PropertyChanged
     {
-        add => _notifications.PropertyChanged += value;
-        remove => _notifications.PropertyChanged -= value;
+        add { VerifyAccess(); _notifications.PropertyChanged += value; }
+        remove { VerifyAccess(); _notifications.PropertyChanged -= value; }
     }
 
     /// <summary>Occurs once for each committed revision with detailed operations or a Reset.</summary>
     public event EventHandler<UiCollectionChangeSet<T>>? BatchChanged
     {
-        add => _notifications.BatchChanged += value;
-        remove => _notifications.BatchChanged -= value;
+        add { VerifyAccess(); _notifications.BatchChanged += value; }
+        remove { VerifyAccess(); _notifications.BatchChanged -= value; }
     }
 
     /// <summary>Gets the last committed collection revision.</summary>
@@ -340,14 +340,13 @@ public sealed class UiObservableCollection<T> : IList<T>, IList, IReadOnlyList<T
 
     internal event Action? EmptyBatchEnded
     {
-        add => _notifications.EmptyBatchEnded += value;
-        remove => _notifications.EmptyBatchEnded -= value;
+        add { VerifyAccess(); _notifications.EmptyBatchEnded += value; }
+        remove { VerifyAccess(); _notifications.EmptyBatchEnded -= value; }
     }
 
     internal void VerifyAccess()
     {
-        if (_owner is { IsDispatchRequired: true })
-            throw new InvalidOperationException("The observable collection must be used on its owning context.");
+        _owner.VerifyAccess();
     }
 
     private UiCollectionEntry<T> NewEntry(T item) => new(new UiCollectionEntryId(_identity, checked(++_sequence)), item);

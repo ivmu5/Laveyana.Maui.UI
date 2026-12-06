@@ -93,14 +93,15 @@ public sealed class GeneratedObservableTests
     }
 
     [Test]
-    public async Task ConcurrentInitialSnapshotsShareOneSealedState()
+    public async Task ConcurrentReadersShareTheSnapshotInitializedOnTheOwner()
     {
         var model = new GeneratedMixer();
         IObservableState state = model;
+        var initial = state.CaptureSnapshot();
         var callers = Enumerable.Range(0, 12).Select(_ => Task.Run(state.CaptureSnapshot)).ToArray();
         var snapshots = await Task.WhenAll(callers).WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.That(snapshots, Has.All.SameAs(snapshots[0]));
+        Assert.That(snapshots, Has.All.SameAs(initial));
         Assert.That(model.Evaluations, Is.EqualTo(1));
         Assert.That(snapshots[0].Get(GeneratedMixer.ObservableKeys.Total), Is.EqualTo(5));
     }
