@@ -16,6 +16,7 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
     private readonly IUiDispatcher _owner;
     private readonly Func<UiNavigationEntry, UiNavigationView> _create;
     private readonly Func<UiNavigationPresentation, CancellationToken, ValueTask<bool>>? _confirm;
+    private readonly bool _ownsViews;
     private readonly Grid _stack = new();
     private UiNavigationView? _active;
 
@@ -23,12 +24,20 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
     public UiWorkspaceNavigationPresenter(UiWorkspaceWindow workspace, ContentView outlet, IUiDispatcher owner,
         Func<UiNavigationEntry, UiNavigationView> create,
         Func<UiNavigationPresentation, CancellationToken, ValueTask<bool>>? confirm = null)
+        : this(workspace, outlet, owner, create, confirm, ownsViews: true)
+    {
+    }
+
+    internal UiWorkspaceNavigationPresenter(UiWorkspaceWindow workspace, ContentView outlet, IUiDispatcher owner,
+        Func<UiNavigationEntry, UiNavigationView> create, Func<UiNavigationPresentation, CancellationToken, ValueTask<bool>>? confirm,
+        bool ownsViews)
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _outlet = outlet ?? throw new ArgumentNullException(nameof(outlet));
         _owner = owner ?? throw new ArgumentNullException(nameof(owner));
         _create = create ?? throw new ArgumentNullException(nameof(create));
         _confirm = confirm;
+        _ownsViews = ownsViews;
         if (_owner.IsDispatchRequired) throw new InvalidOperationException("Create the presenter on its window dispatcher.");
         if (_outlet.Content is not null) throw new ArgumentException("The navigation outlet must be empty.", nameof(outlet));
         _outlet.Content = _stack;
@@ -91,7 +100,7 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
 
     private async ValueTask DisposeViewAsync(View? view)
     {
-        if (view is not IDisposable && view is not IAsyncDisposable) return;
+        if (!_ownsViews || (view is not IDisposable && view is not IAsyncDisposable)) return;
         ValueTask pending = default;
         await _owner.InvokeAsync(() =>
         {
@@ -101,6 +110,8 @@ public sealed class UiWorkspaceNavigationPresenter : IUiNavigationPresenter
         }).ConfigureAwait(false);
         await pending.ConfigureAwait(false);
     }
+
+    internal IUiNavigationActivation PrepareManaged(UiNavigationView? view) => new Activation(this, view, false);
 
     private sealed class Activation(UiWorkspaceNavigationPresenter host, UiNavigationView? candidate, bool ownsCandidate) : IUiNavigationActivation
     {

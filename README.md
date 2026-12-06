@@ -395,6 +395,27 @@ Connect a workspace content outlet with `UiWorkspaceNavigationPresenter`. Its fa
 
 `OpenForResultAsync` returns a result session with a `Completion` task. Temporary sessions leave the history cursor in place and close to the prior entry. Read the typed session from `UiNavigationEntry.GetResult<TResult>()` and complete it after the selection. Dismissing or closing the scope cancels outstanding results.
 
+### Page lifecycle and restoration
+
+Use `UiPageLifecyclePresenter` with an empty workspace content outlet. Register a stable `UiPageDefinition` per page family and use `UiPageContext.Entry` to read the current address. Pass `workspace.Context.Scope.Stopping` to `UiNavigationScope` so closing the window also closes its navigation and outstanding page results.
+
+```csharp
+var libraryPage = new UiPageDefinition(context => new(new LibraryView(context)))
+{
+    CreateViewModel = context => new LibraryViewModel(context.Scope.Services),
+    Retention = new() { View = UiPageRetention.Cached },
+};
+var presenter = new UiPageLifecyclePresenter(workspace, outlet, dispatcher, _ => libraryPage);
+await using var navigation = new UiNavigationScope(presenter, new() { Mode = UiNavigationMode.History },
+    workspace.Context.Scope.Stopping);
+```
+
+`State`, `ViewModel`, and `View` have independent retention. `Transient` releases a component on departure, `KeepInHistory` couples it to the entry, and `Cached` uses a bounded cache of inactive pages with least-recently-used eviction. Call `TrimAsync` when the app receives a memory pressure signal. `Persistent` survives history removal within the configured allowance. A cached or persistent page may reopen for the same address and definition. Temporary result pages release their components on dismissal. Resolve DI-owned components from the page scope and set the matching `Owns…` option to `false`.
+
+Register observable subscriptions, timers, and animations with `TrackVisual` so they suspend when the window or section is hidden and resume on visibility. Use `SetSectionVisible` for a tab or pane, or supply an external `UiVisibilityState` that includes display signals. `Own` releases leases and job groups with their creating component or with the page scope when registered outside a component factory. Page jobs can continue while visuals are suspended.
+
+Implement `IUiPageRestorationTarget` on the view, view model, or state to restore scroll offsets, search, stable selection keys, and category as history entries reactivate. Resolve the saved keys against current data in `Restore`. `IUiPageSessionStore` provides an optional contract for app-encoded history and snapshots across application restarts.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.
