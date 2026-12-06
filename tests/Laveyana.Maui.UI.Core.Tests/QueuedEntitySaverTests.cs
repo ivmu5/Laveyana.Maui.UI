@@ -89,7 +89,7 @@ public sealed class QueuedEntitySaverTests
     [Test]
     public async Task InvalidAndPartialAcknowledgementsPreserveUnconfirmedTickets()
     {
-        await using var store = new EntityStore<int, Record>();
+        await using var store = new EntityStore<int, Record>(new() { ClosePolicy = UiEntityClosePolicy.Discard });
         store.Register(new Record(1));
         store.Register(new Record(2));
         store.Register(new Record(3));
@@ -137,6 +137,128 @@ public sealed class QueuedEntitySaverTests
         Assert.That(committed.Value.ObserverFailures.Single().Message, Is.EqualTo("Observer error"));
         Assert.That(saver.PendingCount, Is.Zero);
         Assert.That(store.TryGetDirtyTicket(3, out _), Is.False);
+    }
+
+    [Test]
+    public async Task ClosingCannotDiscardInFlightOrQueuedSavesAndProviderCannotReenter()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new EntityStore<int, Record>();
+        try
+        {
+            store.Register(new Record(1));
+            var provider = new MemoryProvider();
+            var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+            Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+            Assert.That(saver.TryEnqueue(new(1, 1, ticket, "value")), Is.True);
+            provider.Intercept = async (writes, token) =>
+            {
+                Assert.That((await saver.FlushAsync(token).WaitAsync(TimeSpan.FromSeconds(10))).Error?.Code,
+                    Is.EqualTo("persistence.reentrant"));
+                Assert.That((await saver.FlushAndCloseAsync(cancellationToken: token)).Error?.Code, Is.EqualTo("persistence.reentrant"));
+                Assert.Throws<InvalidOperationException>(() => store.CloseAsync(UiEntityClosePolicy.Discard));
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return provider.Save(writes);
+            };
+            var first = saver.FlushAsync();
+            Task<UiResult<UiEntityFlushReport<int>>>? second = null;
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                second = saver.FlushAsync();
+                Assert.That(store.ActiveSaveCount, Is.EqualTo(2));
+                Assert.Throws<InvalidOperationException>(() => store.CloseAsync(UiEntityClosePolicy.Discard));
+                Assert.That(store.IsClosed, Is.False);
+            }
+            finally { release.TrySetResult(); }
+            Assert.That((await first.WaitAsync(TimeSpan.FromSeconds(10))).Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That((await second!.WaitAsync(TimeSpan.FromSeconds(10))).Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(store.ActiveSaveCount, Is.Zero);
+            Assert.That(store.DirtyCount, Is.Zero);
+            Assert.That((await saver.FlushAndCloseAsync()).Status, Is.EqualTo(UiResultStatus.Succeeded));
+            Assert.That(store.IsClosed, Is.True);
+            Assert.That((await saver.FlushAsync()).Error?.Code, Is.EqualTo("persistence.closed"));
+        }
+        finally { release.TrySetResult(); await store.CloseAsync(UiEntityClosePolicy.Discard); }
+    }
+
+    [Test]
+    public async Task DrainRetainsUnqueuedManualTicketsAndCanBeRetried()
+    {
+        var store = new EntityStore<int, Record>();
+        try
+        {
+            store.Register(new Record(1));
+            store.Register(new Record(2));
+            var provider = new MemoryProvider();
+            var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+            Assert.That(store.TryGetDirtyTicket(1, out long first), Is.True);
+            Assert.That(saver.TryEnqueue(new(1, 1, first, "first")), Is.True);
+            Assert.That((await saver.FlushAndCloseAsync()).Error?.Code, Is.EqualTo("persistence.unsaved"));
+            Assert.That(store.IsClosed, Is.False);
+            Assert.That(store.DirtyCount, Is.EqualTo(1));
+            Assert.That(store.TryGetDirtyTicket(2, out long second), Is.True);
+            Assert.That(saver.TryEnqueue(new(2, 1, second, "second")), Is.True);
+            var closed = await saver.FlushAndCloseAsync();
+            Assert.That(closed.Value, Is.EqualTo(1L));
+            Assert.That(store.IsClosed, Is.True);
+            Assert.That((await provider.LoadAsync(1, default)).Value!.Snapshot, Is.EqualTo("first"));
+            Assert.That((await provider.LoadAsync(2, default)).Value!.Snapshot, Is.EqualTo("second"));
+        }
+        finally { await store.CloseAsync(UiEntityClosePolicy.Discard); }
+    }
+
+    [Test]
+    public async Task ZeroAcknowledgementsAndCancellationLeaveDataAvailableForRetry()
+    {
+        var store = new EntityStore<int, Record>();
+        try
+        {
+            store.Register(new Record(1));
+            var provider = new MemoryProvider { Intercept = (_, _) => Task.FromResult(Acknowledge([])) };
+            var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+            Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+            Assert.That(saver.TryEnqueue(new(1, 1, ticket, "value")), Is.True);
+            Assert.That((await saver.FlushAndCloseAsync()).Error?.Code, Is.EqualTo("persistence.no-progress"));
+            using var cancel = new CancellationTokenSource();
+            cancel.Cancel();
+            Assert.That((await saver.FlushAndCloseAsync(cancellationToken: cancel.Token)).Status, Is.EqualTo(UiResultStatus.Cancelled));
+            Assert.That(store.DirtyCount, Is.EqualTo(1));
+            Assert.That(store.IsClosed, Is.False);
+            provider.Intercept = null;
+            Assert.That((await saver.FlushAndCloseAsync()).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        }
+        finally { await store.CloseAsync(UiEntityClosePolicy.Discard); }
+    }
+
+    [Test]
+    public async Task SavedObserverCannotReenterFlushAndDiscardCannotBeReportedAsSuccessfulDrain()
+    {
+        var store = new EntityStore<int, Record>();
+        try
+        {
+            store.Register(new Record(1));
+            var provider = new MemoryProvider();
+            var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+            Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+            Assert.That(saver.TryEnqueue(new(1, 1, ticket, "value")), Is.True);
+            string? nestedError = null;
+            saver.Saved += (_, _) =>
+            {
+                nestedError = saver.FlushAsync().GetAwaiter().GetResult().Error?.Code;
+                Assert.Throws<InvalidOperationException>(() => store.DisposeAsync());
+            };
+            var saved = await saver.FlushAsync();
+            Assert.That(saved.Value.ObserverFailures, Is.Empty);
+            Assert.That(nestedError, Is.EqualTo("persistence.reentrant"));
+            Assert.That(store.DirtyCount, Is.Zero);
+            store.Register(new Record(2));
+            await store.CloseAsync(UiEntityClosePolicy.Discard);
+            Assert.That((await saver.FlushAndCloseAsync()).Error?.Code, Is.EqualTo("persistence.closed"));
+        }
+        finally { await store.CloseAsync(UiEntityClosePolicy.Discard); }
     }
 
     private static UiResult<IReadOnlyList<UiEntitySaveAck<int>>> Acknowledge(IReadOnlyList<UiEntitySaveAck<int>> items) =>

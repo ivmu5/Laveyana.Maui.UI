@@ -92,7 +92,17 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
     /// <summary>Flushes one batch. Unacknowledged snapshots and newer dirty tickets stay available for retry.</summary>
     public async Task<UiResult<UiEntityFlushReport<TKey>>> FlushAsync(CancellationToken cancellationToken = default)
     {
+        if (UiPersistenceCallbackScope.IsActive)
+            return Failure("persistence.reentrant", "A persistence callback cannot await another flush.");
         if (cancellationToken.IsCancellationRequested) return UiResult<UiEntityFlushReport<TKey>>.Cancelled();
+        if (!_store.TryBeginSave()) return Failure("persistence.closed", "The entity store was closed.");
+        using var callback = UiPersistenceCallbackScope.Enter();
+        try { return await FlushCoreAsync(cancellationToken).ConfigureAwait(false); }
+        finally { _store.EndSave(); }
+    }
+
+    private async Task<UiResult<UiEntityFlushReport<TKey>>> FlushCoreAsync(CancellationToken cancellationToken)
+    {
         try { await _flush.WaitAsync(cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException) { return UiResult<UiEntityFlushReport<TKey>>.Cancelled(); }
 
@@ -144,6 +154,48 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
         return UiResult<UiEntityFlushReport<TKey>>.Success(new(saved, failures.AsReadOnly()));
     }
 
+    /// <summary>Drains bounded save batches and closes the store only when every dirty ticket is acknowledged.</summary>
+    /// <remarks>Quiesce model producers and stop/join automatic saving before calling. The limit prevents
+    /// unbounded shutdown under continuous edits or partial progress. Failure or cancellation before
+    /// accepted shutdown leaves the store open; already confirmed writes remain confirmed.
+    /// The caller must handle the result before disposing the surrounding DI scope.</remarks>
+    public async Task<UiResult<long>> FlushAndCloseAsync(int maximumBatches = 1024, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBatches);
+        if (UiPersistenceCallbackScope.IsActive)
+            return UiResult<long>.Failure(new("persistence.reentrant", "A persistence callback cannot join shutdown."));
+        if (_store.IsClosed) return UiResult<long>.Failure(new("persistence.closed", "The entity store was closed."));
+        long confirmed = 0;
+        for (int batch = 0; ; batch++)
+        {
+            if (cancellationToken.IsCancellationRequested) return UiResult<long>.Cancelled();
+            if (!HasPendingChanges)
+            {
+                if (_store.DirtyCount != 0)
+                    return UiResult<long>.Failure(new("persistence.unsaved", "Dirty entities have no queued snapshot. Capture and enqueue them before closing."));
+                try
+                {
+                    await _store.CloseAfterDrainAsync().ConfigureAwait(false);
+                    return UiResult<long>.Success(confirmed);
+                }
+                catch (Exception failure)
+                {
+                    return UiResult<long>.Failure(new("persistence.close", string.IsNullOrWhiteSpace(failure.Message)
+                        ? "The entity store could not close." : failure.Message));
+                }
+            }
+
+            if (batch == maximumBatches)
+                return UiResult<long>.Failure(new("persistence.drain-limit", "The bounded shutdown drain did not finish. Retry after quiescing producers."));
+            var result = await FlushAsync(cancellationToken).ConfigureAwait(false);
+            if (result.Status == UiResultStatus.Cancelled) return UiResult<long>.Cancelled();
+            if (!result.TryGetValue(out var report)) return UiResult<long>.Failure(result.Error!);
+            confirmed += report.Saved.Count;
+            if (report.Saved.Count == 0 && HasPendingChanges)
+                return UiResult<long>.Failure(new("persistence.no-progress", "No pending write was acknowledged; retry with backoff."));
+        }
+    }
+
     // Called with the flush semaphore, never with the store lock. Refresh existing keys first,
     // then admit new dirty keys up to the configured capacity. Unadmitted entities remain dirty.
     private void FillFromTrackedStore()
@@ -175,6 +227,8 @@ public sealed class UiQueuedEntitySaver<TKey, TEntity, TSnapshot> where TKey : n
     /// On failure the caller may restart with its retry policy. This method does not start detached work.</remarks>
     public async Task<UiResult<int>> RunAutoSaveAsync(TimeSpan coalesceDelay, CancellationToken cancellationToken)
     {
+        if (UiPersistenceCallbackScope.IsActive)
+            return UiResult<int>.Failure(new("persistence.reentrant", "A persistence callback cannot join an automatic save loop."));
         if (_snapshotSelector is null) throw new InvalidOperationException("Automatic saving requires a snapshot selector.");
         ArgumentOutOfRangeException.ThrowIfLessThan(coalesceDelay, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(coalesceDelay, TimeSpan.FromMilliseconds(uint.MaxValue - 1));
