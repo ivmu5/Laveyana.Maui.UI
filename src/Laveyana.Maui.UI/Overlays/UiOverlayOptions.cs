@@ -1,0 +1,67 @@
+namespace Laveyana.Maui.UI.Overlays;
+
+/// <summary>Controls placement, dismissal, and focus for a workspace overlay.</summary>
+public sealed class UiOverlayOptions
+{
+    /// <summary>Places the overlay next to an element in the same window. The default centers it.</summary>
+    public VisualElement? Anchor { get; init; }
+
+    /// <summary>Blocks interaction with the workspace while the overlay is open.</summary>
+    public bool IsModal { get; init; }
+
+    /// <summary>Allows Back and Escape to dismiss the overlay.</summary>
+    public bool DismissOnBack { get; init; } = true;
+
+    /// <summary>Dismisses and consumes a tap outside the overlay.</summary>
+    public bool DismissOnOutsideTap { get; init; }
+
+    /// <summary>Focuses a specific element inside the overlay when it opens.</summary>
+    public VisualElement? InitialFocus { get; init; }
+}
+
+/// <summary>An action displayed as a keyboard-accessible button in a context menu.</summary>
+/// <param name="Text">The button label.</param>
+/// <param name="Invoke">The UI-thread callback invoked after dismissing the menu.</param>
+public sealed record UiOverlayAction(string Text, Action Invoke);
+
+/// <summary>Describes how an overlay closed.</summary>
+public enum UiOverlayCloseReason
+{
+    /// <summary>The application closed the overlay.</summary>
+    Programmatic,
+    /// <summary>The user selected a menu action.</summary>
+    Action,
+    /// <summary>Back or Escape dismissed the overlay.</summary>
+    Back,
+    /// <summary>A tap outside the overlay dismissed it.</summary>
+    OutsideTap,
+    /// <summary>The anchor left the visible workspace.</summary>
+    AnchorUnavailable,
+    /// <summary>An overlay beneath this one closed.</summary>
+    ParentClosed,
+    /// <summary>The window lost its visual tree or closed.</summary>
+    WindowClosed,
+}
+
+/// <summary>Controls an open overlay and reports its eventual dismissal.</summary>
+public sealed class UiOverlaySession
+{
+    private readonly TaskCompletionSource<UiOverlayCloseReason> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private UiOverlayHost? _host;
+
+    internal UiOverlaySession(UiOverlayHost host) => _host = host;
+
+    /// <summary>Completes once the overlay has been dismissed and its visual tree detached.</summary>
+    public Task<UiOverlayCloseReason> Completion => _completion.Task;
+
+    /// <summary>Closes this overlay and any overlays opened above it on the owning UI thread.</summary>
+    public bool Close() => Close(UiOverlayCloseReason.Programmatic);
+
+    internal bool Close(UiOverlayCloseReason reason) => _host?.Close(this, reason) ?? false;
+
+    internal void Complete(UiOverlayCloseReason reason)
+    {
+        _host = null;
+        _completion.SetResult(reason);
+    }
+}

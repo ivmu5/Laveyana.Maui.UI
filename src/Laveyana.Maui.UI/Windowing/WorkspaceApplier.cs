@@ -1,23 +1,52 @@
+using MauiLayout = Microsoft.Maui.Controls.Layout;
+
 namespace Laveyana.Maui.UI.Windowing;
 
 internal sealed class WorkspaceApplier
 {
     private readonly Dictionary<UiWorkspaceLayer, Grid> _layers = [];
     private readonly Dictionary<UiWorkspaceSlot, SlotView> _views = [];
+    private readonly List<MauiLayout> _floatingBelowModal = [];
     private Dictionary<UiWorkspaceSlot, Destination> _active = [];
     private Dictionary<Grid, WorkspaceGrid> _grids = [];
+    private bool _hostedModal;
 
     internal WorkspaceApplier()
     {
         foreach (var layer in Enum.GetValues<UiWorkspaceLayer>())
         {
-            var container = new Grid { InputTransparent = true, CascadeInputTransparent = false };
+            var container = new Grid { ZIndex = (int)layer * 10, InputTransparent = true, CascadeInputTransparent = false };
             _layers.Add(layer, container);
             Root.Children.Add(container);
         }
     }
 
     internal Grid Root { get; } = new();
+
+    internal void AttachSurface(MauiLayout surface, UiWorkspaceLayer layer, int order)
+    {
+        surface.ZIndex = (int)layer * 10 + order;
+        if (layer == UiWorkspaceLayer.Overlay)
+        {
+            ApplySurfaceInput(surface, _hostedModal || IsPlanModal(_active.Values));
+            _floatingBelowModal.Add(surface);
+        }
+        Root.Children.Add(surface);
+    }
+
+    internal void SetHostedModal(bool active)
+    {
+        if (active == _hostedModal) return;
+        _hostedModal = active;
+        ApplyLayerInput(_active.Values);
+    }
+
+    internal bool IsInModalLayer(VisualElement view)
+    {
+        for (Element? element = view; element is not null; element = element.Parent)
+            if (ReferenceEquals(element, _layers[UiWorkspaceLayer.Modal])) return true;
+        return false;
+    }
 
     internal TView? Find<TView>(UiWorkspaceSlot<TView> slot) where TView : View =>
         _views.TryGetValue(slot, out var item) ? (TView)item.View : null;
@@ -65,7 +94,8 @@ internal sealed class WorkspaceApplier
         var oldViews = changed.Select(slot => VisualState.Read((_active.TryGetValue(slot, out var old) ? old : next[slot]).Item.Frame)).ToArray();
         var changedGrids = grids.Where(entry => !_grids.TryGetValue(entry.Key, out var previous) || !SameGrid(previous, entry.Value)).ToArray();
         var oldGrids = changedGrids.Select(entry => GridState.Read(entry.Key)).ToArray();
-        var input = _layers.Values.Select(static layer => (Layer: layer, layer.InputTransparent, layer.CascadeInputTransparent, layer.IsEnabled)).ToArray();
+        var input = _layers.Values.Cast<MauiLayout>().Concat(_floatingBelowModal)
+            .Select(static layer => (Layer: layer, layer.InputTransparent, layer.CascadeInputTransparent, layer.IsEnabled)).ToArray();
         try
         {
             foreach (var item in newViews.Values) item.Frame.Children.Add(item.View);
@@ -123,6 +153,7 @@ internal sealed class WorkspaceApplier
         _active.Clear();
         _views.Clear();
         _grids.Clear();
+        _floatingBelowModal.Clear();
     }
 
     private void ApplyLayerInput(IEnumerable<Destination> placements)
@@ -132,12 +163,24 @@ internal sealed class WorkspaceApplier
         bool modal = occupied.Contains(UiWorkspaceLayer.Modal);
         foreach (var (layer, grid) in _layers)
         {
-            bool lower = modal && layer != UiWorkspaceLayer.Modal;
+            bool lower = _hostedModal || modal && layer != UiWorkspaceLayer.Modal;
             bool blocked = lower || layer is UiWorkspaceLayer.Background or UiWorkspaceLayer.Underlay;
             grid.CascadeInputTransparent = blocked;
             grid.InputTransparent = blocked || !occupied.Contains(layer) || layer == UiWorkspaceLayer.Overlay;
             grid.IsEnabled = !lower;
         }
+        foreach (var surface in _floatingBelowModal) ApplySurfaceInput(surface, modal || _hostedModal);
+    }
+
+    private static bool IsPlanModal(IEnumerable<Destination> placements) =>
+        placements.Any(static item => item.Placement.Layer == UiWorkspaceLayer.Modal &&
+            item.Placement.Presentation != UiWorkspacePresentation.Hidden && item.Item.View.IsVisible);
+
+    private static void ApplySurfaceInput(MauiLayout surface, bool blocked)
+    {
+        surface.InputTransparent = true;
+        surface.CascadeInputTransparent = blocked;
+        surface.IsEnabled = !blocked;
     }
 
     private static bool SameGrid(WorkspaceGrid left, WorkspaceGrid right) => left.Spacing == right.Spacing &&
