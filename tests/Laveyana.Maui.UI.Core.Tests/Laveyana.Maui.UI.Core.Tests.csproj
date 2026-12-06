@@ -16,5 +16,6 @@
     <Compile Include="../../src/Laveyana.Maui.UI/Resources/**/*.cs" LinkBase="Resources" />
     <Compile Include="../../src/Laveyana.Maui.UI/Scheduling/**/*.cs" LinkBase="Scheduling" />
     <Compile Include="../../src/Laveyana.Maui.UI/State/**/*.cs" LinkBase="State" />
+    <Compile Include="../../src/Laveyana.Maui.UI/Navigation/Runtime/**/*.cs" LinkBase="Navigation" />
   </ItemGroup>
 </Project>
