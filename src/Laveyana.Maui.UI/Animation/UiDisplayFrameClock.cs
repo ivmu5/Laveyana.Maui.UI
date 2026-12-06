@@ -16,8 +16,8 @@ public struct UiDisplayFrameClock
         if (!double.IsFinite(timestamp) || timestamp < 0 || framesPerSecond < 0) return false;
         if (_rate != framesPerSecond)
         {
+            _nextDraw = _rate == 0 || framesPerSecond == 0 ? null : _lastDraw + 1d / framesPerSecond;
             _rate = framesPerSecond;
-            _nextDraw = framesPerSecond == 0 ? null : _lastDraw + 1d / framesPerSecond;
         }
         if ((_lastDraw is double last && timestamp <= last) ||
             (framesPerSecond > 0 && _nextDraw is double next && timestamp + EarlyToleranceSeconds < next))
