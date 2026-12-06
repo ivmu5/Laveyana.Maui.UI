@@ -355,6 +355,24 @@ Observers can capture all committed states together with `context.Capture(() => 
 
 `IUiEntitySynchronizationTransport<TKey, TSnapshot>` defines exchange with a remote source. Applications supply their own storage and transport implementations.
 
+### Adaptive workspace
+
+Register the layout in `MauiProgram`.
+
+```csharp
+using Laveyana.Maui.UI.Windowing;
+
+builder.UseLaveyanaWorkspace(workspace => workspace
+    .View(UiWorkspaceSlots.Content, context => new MixerView(context.Services))
+    .View(UiWorkspaceSlots.NotificationExit, _ => new Grid())
+    .View(UiWorkspaceSlots.CompactOperations, _ => new Grid())
+    .FiveZoneFallback("five-zone"));
+```
+
+Attach the registered `UiWorkspaceFactory` to a window with an empty `ContentPage` and an application or session scope. Each window owns its views and child scope. The host resolves profiles against its measured client area in DIP in declaration order. Profiles can match orientation, platform, and device idiom. Use `UiWorkspaceSlot<TView>` for custom slots and a typed grid slot for inline children. The builder validates spans, overlaps, and cycles before applying a layout.
+
+Use `SetPage` for a profile override, title, or permanent slot visibility. `Reserve` hides the slot while keeping its space. `Collapse` detaches its frame. Existing view instances survive layout changes. Modal placements block pointer input to lower layers. The standard five-zone fallback positions regular notification exits on the left and compact operations on the right, with edge-aligned overlays when the outer rails cannot fit. Native window chrome continues to use its platform adapter.
+
 ### Appearance and settings
 
 Use `UiThemeSettings` to choose a palette and appearance mode. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) emits changes; the application decides when to apply and save them. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) is an optional MAUI Preferences adapter, not an automatic persistence service.

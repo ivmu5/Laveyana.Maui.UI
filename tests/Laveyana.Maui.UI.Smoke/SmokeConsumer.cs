@@ -1,8 +1,11 @@
 using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Fluent;
 using Laveyana.Maui.UI.Layout;
 using Laveyana.Maui.UI.Themes;
+using Laveyana.Maui.UI.Windowing;
 using Microsoft.Maui.Controls;
+using Microsoft.Maui.Hosting;
 
 namespace Laveyana.Maui.UI.Smoke;
 
@@ -32,4 +35,17 @@ internal static class JobPanelExample
         job.Update("Reading document properties", .45);
         job.Complete("Document index", "Up to date", retain: true);
     }
+}
+
+internal static class WorkspaceExample
+{
+    public static MauiAppBuilder Configure(MauiAppBuilder builder) =>
+        builder.UseLaveyanaWorkspace(workspace => workspace
+            .View(UiWorkspaceSlots.Content, static _ => SmokeConsumer.Create())
+            .View(UiWorkspaceSlots.NotificationExit, static _ => new Grid())
+            .View(UiWorkspaceSlots.CompactOperations, static _ => new Grid())
+            .FiveZoneFallback("five-zone"));
+
+    public static UiWorkspaceWindow Attach(UiWorkspaceFactory factory, Window window, UiScope session) =>
+        factory.Attach(window, session);
 }

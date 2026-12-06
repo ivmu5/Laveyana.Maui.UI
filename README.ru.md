@@ -355,6 +355,24 @@ var result = edit.Set(track, TrackState.ObservableKeys.Title, "New title")
 
 `IUiEntitySynchronizationTransport<TKey, TSnapshot>` задаёт контракт обмена с удалённым источником. Реализации хранения и транспорта предоставляют приложения.
 
+### Адаптивный Workspace
+
+Зарегистрируйте раскладку в `MauiProgram`.
+
+```csharp
+using Laveyana.Maui.UI.Windowing;
+
+builder.UseLaveyanaWorkspace(workspace => workspace
+    .View(UiWorkspaceSlots.Content, context => new MixerView(context.Services))
+    .View(UiWorkspaceSlots.NotificationExit, _ => new Grid())
+    .View(UiWorkspaceSlots.CompactOperations, _ => new Grid())
+    .FiveZoneFallback("five-zone"));
+```
+
+Подключите зарегистрированный `UiWorkspaceFactory` к окну с пустой `ContentPage` и областью приложения или сессии. У каждого окна свои представления и дочерняя область. Профили проверяются в порядке регистрации по фактической клиентской области в DIP. В условиях можно указать ориентацию, платформу и тип устройства. Для пользовательских слотов используйте `UiWorkspaceSlot<TView>`, а для вложенных элементов задайте типизированный слот сетки. Перед применением раскладки проверяются диапазоны, пересечения и циклы.
+
+Через `SetPage` можно задать профиль, заголовок и видимость постоянных слотов. `Reserve` скрывает слот с сохранением места. `Collapse` убирает его из раскладки. При смене профиля сохраняются экземпляры представлений. Модальный слой блокирует указатель для нижних слоёв. В пятизонном профиле обычные уведомления уходят влево, а компактные операции вправо. При нехватке места внешние зоны становятся оверлеями у краёв. Нативный заголовок по-прежнему обслуживается платформенным адаптером.
+
 ### Оформление и настройки
 
 Используйте `UiThemeSettings` для выбора палитры и режима оформления. [`UiAppearanceEditor`](src/Laveyana.Maui.UI/Controls/UiAppearanceEditor.cs) сообщает об изменениях; приложение решает, когда применить и сохранить их. [`UiThemePreferences`](src/Laveyana.Maui.UI/Settings/UiThemePreferences.cs) — необязательный адаптер MAUI Preferences, а не автоматический сервис хранения.
