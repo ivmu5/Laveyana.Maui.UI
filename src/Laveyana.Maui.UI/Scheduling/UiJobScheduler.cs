@@ -4,6 +4,13 @@ using Laveyana.Maui.UI.Resources;
 
 namespace Laveyana.Maui.UI.Scheduling;
 
+/// <summary>Counts scheduler work by current queue and execution state.</summary>
+/// <param name="Waiting">Unfinished jobs waiting to execute or reacquire permits.</param>
+/// <param name="Running">Jobs executing their callbacks.</param>
+/// <param name="Paused">Jobs at a pause checkpoint.</param>
+/// <param name="Capacity">The admission limit for unfinished jobs.</param>
+public readonly record struct UiJobUsage(int Waiting, int Running, int Paused, int Capacity);
+
 /// <summary>Schedules bounded, cooperative jobs in one application scope.</summary>
 public sealed class UiJobScheduler : IAsyncDisposable
 {
@@ -45,6 +52,25 @@ public sealed class UiJobScheduler : IAsyncDisposable
             var group = new UiJobGroup(this, resources);
             _groups.Add(group);
             return group;
+        }
+    }
+
+    /// <summary>Samples the current number of jobs in each scheduler state.</summary>
+    public UiJobUsage GetUsage()
+    {
+        lock (_gate)
+        {
+            int running = 0, paused = 0;
+            foreach (var group in _groups)
+            {
+                foreach (var job in group.Live)
+                {
+                    var status = job.Snapshot.Status;
+                    if (status == UiJobStatus.Running) running++;
+                    else if (status == UiJobStatus.Paused) paused++;
+                }
+            }
+            return new(_active - running - paused, running, paused, _capacity);
         }
     }
 

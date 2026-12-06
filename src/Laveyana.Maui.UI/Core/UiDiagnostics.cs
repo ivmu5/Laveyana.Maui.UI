@@ -8,7 +8,11 @@ namespace Laveyana.Maui.UI.Core;
 /// <param name="Name">The stable event name.</param>
 /// <param name="Level">The event severity.</param>
 /// <param name="Error">The modeled error, when the event records a failure.</param>
-public sealed record UiDiagnosticEvent(DateTimeOffset Timestamp, string Subsystem, string Name, EventLevel Level, UiError? Error);
+public sealed record UiDiagnosticEvent(DateTimeOffset Timestamp, string Subsystem, string Name, EventLevel Level, UiError? Error)
+{
+    /// <summary>Gets a point-in-time measurement, when this event carries a metric.</summary>
+    public double? Metric { get; init; }
+}
 
 /// <summary>Receives diagnostic events when enabled by the host.</summary>
 /// <remarks>Calls can come from different threads. Use stable event names and omit user data from the event payload.</remarks>
@@ -39,7 +43,17 @@ public sealed class UiDiagnostics
     /// <returns>True when the sink receives the event successfully.</returns>
     /// <remarks>A disabled sink skips timestamp and event creation. A sink or time provider failure yields false.</remarks>
     /// <exception cref="ArgumentException">The subsystem or event name is blank.</exception>
-    public bool TryWrite(string subsystem, string name, EventLevel level = EventLevel.Informational, UiError? error = null)
+    public bool TryWrite(string subsystem, string name, EventLevel level = EventLevel.Informational, UiError? error = null) =>
+        TryEmit(subsystem, name, level, error, null);
+
+    /// <summary>Attempts to record a finite measurement under a stable subsystem and metric name.</summary>
+    public bool TryWriteMetric(string subsystem, string name, double value)
+    {
+        if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        return TryEmit(subsystem, name, EventLevel.Informational, null, value);
+    }
+
+    private bool TryEmit(string subsystem, string name, EventLevel level, UiError? error, double? metric)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(subsystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -47,7 +61,7 @@ public sealed class UiDiagnostics
         try
         {
             if (!_sink.IsEnabled(level)) return false;
-            _sink.Write(new(_clock.GetUtcNow(), subsystem, name, level, error));
+            _sink.Write(new(_clock.GetUtcNow(), subsystem, name, level, error) { Metric = metric });
             return true;
         }
         catch (Exception)

@@ -40,6 +40,13 @@ public sealed class UiAnimationCoordinator : IDisposable
     /// <summary>Occurs when finished state replaces motion or motion becomes available again.</summary>
     public event Action<bool>? MotionPreferenceChanged;
 
+    /// <summary>Gets window frame counters on the owning UI thread.</summary>
+    public UiFrameUsage GetFrameUsage()
+    {
+        VerifyAccess();
+        return _frames.GetUsage();
+    }
+
     /// <summary>Updates the window frame limit and settings for new transitions.</summary>
     public void Configure(UiMotionSettings settings)
     {

@@ -59,6 +59,8 @@ Add platform packages only to the matching targets. All three are released toget
 
 ## Quick start
 
+The [Showcase integration guide](docs/v1-integration.md) covers a minimal app, a five-zone workspace, shared jobs across multiple windows, and opt-in local diagnostics.
+
 For shared dynamic theme resources, register the theme manager in the MAUI builder using [`UseLaveyanaMauiUi`](src/Laveyana.Maui.UI/UiRegistration.cs). The app retains its existing font, service and lifecycle configuration.
 
 ```csharp
