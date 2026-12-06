@@ -1,6 +1,7 @@
 using Laveyana.Maui.UI.Animation;
 using Laveyana.Maui.UI.Android.Display;
 using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Layout;
 using Laveyana.Maui.UI.Notifications;
 using Microsoft.Maui;
@@ -11,7 +12,23 @@ namespace Laveyana.Maui.UI.Showcase;
 
 public sealed class ShowcaseApp : Application
 {
-    protected override Window CreateWindow(IActivationState? activationState) => new(new ShowcasePage());
+    private readonly UiScope _application;
+    private readonly ShowcaseState _state = new();
+
+    public ShowcaseApp(UiScopeFactory scopes) => _application = scopes.CreateApplication();
+
+    protected override Window CreateWindow(IActivationState? activationState) => new(new ShowcasePage(OpenWorkspace));
+
+    private void OpenWorkspace()
+    {
+        var scenario = new WorkspaceScenario(_application, _state, OpenWorkspace);
+        try { OpenWindow(scenario.Window); }
+        catch
+        {
+            _ = scenario.CloseAsync();
+            throw;
+        }
+    }
 }
 
 internal sealed class ShowcasePage : ContentPage
@@ -23,7 +40,7 @@ internal sealed class ShowcasePage : ContentPage
     private readonly Label _displayStats = new();
     private int _mainUpdates, _secondaryUpdates;
 
-    public ShowcasePage()
+    public ShowcasePage(Action openWorkspace)
     {
         Title = "Laveyana UI Showcase";
         _items = new(36, static () => new Label { VerticalTextAlignment = TextAlignment.Center },
@@ -53,7 +70,15 @@ internal sealed class ShowcasePage : ContentPage
         colors.ColorChanged += (_, color) => _displayStats.TextColor = color;
         pickerButton.Clicked += (_, _) => colors.IsVisible = !colors.IsVisible;
         var buttons = new HorizontalStackLayout { Spacing = 4, Children = { amount, notice, pickerButton } };
-        root.Add(buttons, 0, 0);
+        var workspace = new Button { Text = "Workspace" };
+        workspace.Clicked += (_, _) =>
+        {
+            try { openWorkspace(); }
+            catch (Exception failure) { _status.Text = failure.Message; }
+        };
+        buttons.Children.Add(workspace);
+        var toolbar = new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = buttons };
+        root.Add(toolbar, 0, 0);
         root.Add(new VerticalStackLayout { Children = { _status, _displayStats } }, 0, 1);
         root.Add(colors, 0, 2);
         root.Add(_items, 0, 3);

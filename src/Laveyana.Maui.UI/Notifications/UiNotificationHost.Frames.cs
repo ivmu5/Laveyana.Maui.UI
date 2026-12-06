@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Laveyana.Maui.UI.Notifications;
 
 public sealed partial class UiNotificationHost
@@ -8,6 +6,8 @@ public sealed partial class UiNotificationHost
     private readonly Dictionary<(VisualElement View, string Name), Motion> _motions = new();
     private readonly List<Motion> _frameMotions = new();
     private bool _displayFramesPaused, _lastDemand;
+    private double? _lastProgressFrame;
+    internal bool ReducesMotion { get; private set; }
 
     /// <summary>Attaches a notification host that uses the application's display clock.</summary>
     /// <param name="host">Grid receiving the notification overlay.</param>
@@ -22,7 +22,21 @@ public sealed partial class UiNotificationHost
 
     /// <summary>Whether entrance, expansion, exit or progress updates need display ticks.</summary>
     public bool NeedsDisplayFrames => _onFrameDemandChanged is not null && !_disposed && !_suspended && !_displayFramesPaused &&
-        (_motions.Count != 0 || _notifications.Any(item => item.NeedsProgressAnimation));
+        (_motions.Count != 0 || !ReducesMotion && _notifications.Any(item => item.NeedsProgressAnimation));
+
+    internal void SetReducedMotion(bool reduced)
+    {
+        if (ReducesMotion == reduced) return;
+        ReducesMotion = reduced;
+        if (reduced)
+        {
+            FinishDisplayMotion();
+            _notificationProgressTimer?.Stop();
+            foreach (var item in _notifications) item.SettleProgress();
+        }
+        else if (_notifications.Any(item => item.NeedsProgressAnimation)) EnsureNotificationProgressTimer();
+        SyncFrameDemand();
+    }
 
     /// <summary>Advances the notification motions on the owning UI thread.</summary>
     public void AdvanceDisplayFrame(double time)
@@ -43,8 +57,12 @@ public sealed partial class UiNotificationHost
             }
         }
         _frameMotions.Clear();
-        double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-        foreach (var item in _notifications) item.TickProgress(now);
+        if (!ReducesMotion && (_lastProgressFrame is not { } last || time < last ||
+            time - last >= 1d / Style.Policy.ProgressFramesPerSecond - 1e-9))
+        {
+            _lastProgressFrame = time;
+            DrawProgress();
+        }
         SyncFrameDemand();
     }
 
@@ -53,23 +71,22 @@ public sealed partial class UiNotificationHost
     {
         if (_onFrameDemandChanged is null || _displayFramesPaused == paused) return;
         _displayFramesPaused = paused;
-        if (paused) FinishDisplayMotion();
-        SyncFrameDemand();
+        RefreshPresentationAvailability();
     }
 
     internal void AnimateMotion(VisualElement owner, string name, uint duration, Easing easing,
         Action<double> update, Action finished)
     {
+        if (ReducesMotion || _suspended || _displayFramesPaused || duration == 0)
+        {
+            update(1);
+            finished();
+            return;
+        }
         if (_onFrameDemandChanged is null)
         {
             var animation = new Microsoft.Maui.Controls.Animation(update);
             animation.Commit(owner, name, 16, duration, easing, (_, _) => finished());
-            return;
-        }
-        if (_suspended || _displayFramesPaused)
-        {
-            update(1);
-            finished();
             return;
         }
         var key = (owner, name);

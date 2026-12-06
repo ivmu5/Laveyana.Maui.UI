@@ -3,17 +3,12 @@ name: Publish NuGet
 on:
   release:
     types: [published]
-  workflow_call:
-    inputs:
-      release_tag:
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: nuget-release-${{ inputs.release_tag || github.event.release.tag_name }}
+  group: nuget-release-${{ github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
@@ -25,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag || github.event.release.tag_name }}
+          ref: ${{ github.event.release.tag_name }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
@@ -37,7 +32,7 @@ jobs:
       - name: Validate release tag and origin
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python tools/check_version.py --tag $env:RELEASE_TAG
@@ -66,6 +61,13 @@ jobs:
           dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release --no-restore --logger "trx;LogFileName=release.trx" --results-directory artifacts/trx
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_trx.py artifacts/trx/release.trx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Execute Core and generator tests
+        shell: pwsh
+        run: |
+          dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test tests/Laveyana.Maui.UI.Generators.Tests/Laveyana.Maui.UI.Generators.Tests.csproj -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows assemblies and MAUI consumer
         shell: pwsh
@@ -108,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag || github.event.release.tag_name }}
+          ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
@@ -132,6 +134,10 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: validated-packages
@@ -143,6 +149,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.4xx
+      - name: Inspect all three packages before acquiring publishing credentials
+        run: python3 tools/check_candidate_packages.py packages
       - name: Validate NuGet publisher settings
         shell: bash
         env:
@@ -159,7 +167,7 @@ jobs:
       - name: Publish core first and platform packages second
         shell: bash
         env:
-          VERSION_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          VERSION_TAG: ${{ github.event.release.tag_name }}
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail

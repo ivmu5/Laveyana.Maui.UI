@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Design;
 using Laveyana.Maui.UI.Themes;
 
 namespace Laveyana.Maui.UI.Notifications;
@@ -32,14 +33,16 @@ public sealed class UiNotificationStyle
 {
     /// <summary>Uses a separate right-hand operation rail and leftward transient dismissal.</summary>
     public bool SplitNotificationFlow { get; init; }
+    /// <summary>Defines admission, terminal retention and progress drawing limits.</summary>
+    public UiNotificationPolicy Policy { get; init; } = new();
     /// <summary>Accessible label for removing completed operations from the compact rail.</summary>
     public string ClearCompleted { get; init; } = "Clear completed operations";
     /// <summary>Creates a new label for the requested role.</summary>
     public Func<UiNotificationText, Label> Label { get; init; } = role => role switch
     {
-        UiNotificationText.Title => Ui.Text("", 15, bold: true),
-        UiNotificationText.Progress => Ui.Text("", 11, UiColorRole.Accent, bold: true),
-        _ => Ui.Text("", 12)
+        UiNotificationText.Title => Ui.Text("", UiTextRole.SectionTitle, bold: true),
+        UiNotificationText.Progress => Ui.Text("", UiTextRole.Caption, UiColorRole.Accent, bold: true),
+        _ => Ui.Text("", UiTextRole.Secondary)
     };
     /// <summary>Creates a new action button with the supplied caption.</summary>
     public Func<string, Button> Button { get; init; } = text => Ui.Button(text);

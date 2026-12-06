@@ -100,6 +100,10 @@ public sealed record UiThemeSettings
     public UiPalettePreset Preset { get; init; } = UiPalettePreset.Laveyana;
     /// <summary>Цвета пользовательской палитры.</summary>
     public UiPalette CustomPalette { get; init; } = UiPaletteCatalog.Get(UiPalettePreset.Laveyana);
+    /// <summary>Gets the font alias or platform font name for themed controls.</summary>
+    public string? FontFamily { get; init; }
+    /// <summary>Scales the design sizes while retaining system font scaling.</summary>
+    public double TextScale { get; init; } = 1;
     /// <summary>Получает цвета выбранной палитры.</summary>
     public UiPalette ResolvePalette() => Preset == UiPalettePreset.Custom ? CustomPalette : UiPaletteCatalog.Get(Preset);
 }

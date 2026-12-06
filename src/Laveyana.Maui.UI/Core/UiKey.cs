@@ -9,11 +9,18 @@ public sealed record UiKey<TValue>
     /// <param name="name">The name to preserve and compare as supplied.</param>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="name"/> is empty or consists of whitespace.</exception>
-    public UiKey(string name)
+    public UiKey(string name) : this(name, null)
+    {
+    }
+
+    internal UiKey(string name, Type? declaringType)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         Name = name;
+        DeclaringType = declaringType;
     }
+
+    internal Type? DeclaringType { get; }
 
     /// <summary>Gets the name of the key.</summary>
     public string Name { get; }

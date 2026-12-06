@@ -1,0 +1,511 @@
+using System.ComponentModel;
+using Laveyana.Maui.UI.Controls;
+using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.Input;
+using Microsoft.Maui;
+using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Layouts;
+
+namespace Laveyana.Maui.UI.Overlays;
+
+/// <summary>Owns the popover and modal stack for one workspace window.</summary>
+public sealed class UiOverlayHost
+{
+    private readonly Grid _root;
+    private readonly IUiDispatcher _owner;
+    private readonly Action<bool> _setModal;
+    private readonly Func<VisualElement, bool> _inWorkspaceModal;
+    private readonly Action<VisualElement, bool> _setAppearance;
+    private readonly IDisposable _modalInput, _overlayInput;
+    private readonly List<Entry> _entries = [];
+    private readonly HashSet<VisualElement> _anchorPath = [];
+    private bool _changing, _placementSuspended, _placementQueued, _anchorPathsChanged, _disposed, _unloadPending, _faulted;
+    private readonly List<Entry> _residual = [];
+
+    /// <summary>Gets the most recent overlay failure, including post-dismissal presentation errors.</summary>
+    public UiError? LastError { get; private set; }
+
+    /// <summary>Gets the number of logically open overlays on the owning dispatcher.</summary>
+    public int OpenCount => _entries.Count;
+
+    /// <summary>Gets whether visual cleanup or activation failed and the host requires recreation.</summary>
+    public bool IsFaulted => _faulted;
+
+    internal UiOverlayHost(Grid root, IUiDispatcher owner, UiInputRouter router, Action<bool> setModal,
+        Func<VisualElement, bool> inWorkspaceModal, Action<VisualElement, bool> setAppearance)
+    {
+        (_root, _owner, Router, _setModal, _inWorkspaceModal, _setAppearance) =
+            (root, owner, router, setModal, inWorkspaceModal, setAppearance);
+        _modalInput = router.Register(UiInputLayer.Modal, (input, _) => Route(input, modal: true));
+        _overlayInput = router.Register(UiInputLayer.Overlay, (input, _) => Route(input, modal: false));
+        _root.SizeChanged += OnGeometryChanged;
+        _root.Unloaded += OnUnloaded;
+    }
+
+    internal UiInputRouter Router { get; }
+    internal AbsoluteLayout OverlayLayer { get; } = CreateLayer();
+    internal AbsoluteLayout ModalLayer { get; } = CreateLayer();
+
+    /// <summary>Shows an unattached view as a popover or modal panel on the window UI thread.</summary>
+    public UiOverlaySession Show(View content, UiOverlayOptions? options = null)
+    {
+        VerifyAccess();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_faulted) throw new InvalidOperationException("The overlay host could not restore its visual state; recreate the window.");
+        ArgumentNullException.ThrowIfNull(content);
+        options ??= new();
+        if (content.Parent is not null) throw new ArgumentException("Overlay content already has a parent.", nameof(content));
+        if (options.Anchor is { } anchor && !BelongsTo(anchor, _root, requireVisible: true))
+            throw new ArgumentException("The anchor must be visible in this workspace.", nameof(options));
+        if (options.InitialFocus is { } initial && !BelongsTo(initial, content))
+            throw new ArgumentException("The focus target must belong to the overlay content.", nameof(options));
+
+        var previousFocus = Find(_root, static view => view.IsFocused) ?? options.Anchor;
+        bool modalOpen = _entries.Count > 0 && _entries[^1].Plane == ModalLayer;
+        var plane = modalOpen || options.IsModal || options.Anchor is { } anchored && _inWorkspaceModal(anchored)
+            ? ModalLayer : OverlayLayer;
+        var session = new UiOverlaySession(this);
+        var entry = new Entry(session, options, plane, content, previousFocus);
+        _changing = true;
+        try
+        {
+            _entries.Add(entry);
+            if (options.IsModal || options.DismissOnOutsideTap)
+            {
+                var blocker = new BoxView { Color = options.IsModal && !modalOpen ? Colors.Black.WithAlpha(.26f) : Colors.Transparent };
+                var tap = new TapGestureRecognizer();
+                tap.Tapped += (_, _) =>
+                {
+                    if (options.DismissOnOutsideTap && ReferenceEquals(Top, entry))
+                        session.Close(UiOverlayCloseReason.OutsideTap);
+                };
+                blocker.GestureRecognizers.Add(tap);
+                entry.Blocker = blocker;
+                blocker.ZIndex = (_entries.Count - 1) * 2;
+                AbsoluteLayout.SetLayoutFlags(blocker, AbsoluteLayoutFlags.All);
+                AbsoluteLayout.SetLayoutBounds(blocker, new(0, 0, 1, 1));
+                plane.Children.Add(blocker);
+            }
+            entry.Frame.ZIndex = (_entries.Count - 1) * 2 + 1;
+            entry.Frame.Loaded += OnFrameLoaded;
+            entry.Frame.SizeChanged += OnGeometryChanged;
+            entry.Frame.Children.Add(content);
+            content.MeasureInvalidated += OnGeometryChanged;
+            SetActiveEntry();
+            plane.Children.Add(entry.Frame);
+            EndChange(false);
+            _anchorPathsChanged = true;
+            RefreshPlacement();
+            if (!session.Completion.IsCompleted) _setAppearance(entry.Frame, true);
+            return session;
+        }
+        catch (Exception failure)
+        {
+            Record("overlay.show", failure);
+            int index = _entries.IndexOf(entry);
+            var cleanup = index >= 0 ? CloseFrom(index, UiOverlayCloseReason.Faulted, restoreFocus: true) : null;
+            if (cleanup is not null) throw new AggregateException(failure, cleanup).Flatten();
+            throw;
+        }
+        finally { EndChange(false); }
+    }
+
+    /// <summary>Shows a single-selection menu anchored to a control or list item.</summary>
+    public UiOverlaySession ShowMenu(VisualElement anchor, IReadOnlyList<UiOverlayAction> actions)
+    {
+        ArgumentNullException.ThrowIfNull(anchor);
+        ArgumentNullException.ThrowIfNull(actions);
+        ArgumentOutOfRangeException.ThrowIfZero(actions.Count);
+        var items = new VerticalStackLayout { Spacing = 4 };
+        UiOverlaySession? session = null;
+        foreach (var action in actions)
+        {
+            ArgumentNullException.ThrowIfNull(action);
+            ArgumentException.ThrowIfNullOrWhiteSpace(action.Text);
+            ArgumentNullException.ThrowIfNull(action.Invoke);
+            var button = Ui.Button(action.Text);
+            button.LineBreakMode = LineBreakMode.WordWrap;
+            button.Clicked += (_, _) =>
+            {
+                if (session is not { } current || !current.Close(UiOverlayCloseReason.Action) || current.CloseError is not null) return;
+                try { action.Invoke(); }
+                catch (Exception failure) { Record("overlay.action", failure); }
+            };
+            items.Children.Add(button);
+        }
+        var menu = Ui.Card(new ScrollView { Content = items }, padding: 6);
+        session = Show(menu, new() { Anchor = anchor, DismissOnOutsideTap = true, InitialFocus = (Button)items.Children[0] });
+        return session;
+    }
+
+    internal bool Close(UiOverlaySession session, UiOverlayCloseReason reason)
+    {
+        VerifyAccess();
+        int index = _entries.FindIndex(entry => ReferenceEquals(entry.Session, session));
+        if (index < 0) return false;
+        CloseFrom(index, reason, restoreFocus: true);
+        return true;
+    }
+
+    internal void SuspendPlacement(bool suspended)
+    {
+        _placementSuspended = suspended;
+        if (!suspended) QueuePlacement();
+    }
+
+    internal void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _unloadPending = false;
+        var failures = new List<Exception>();
+        Attempt(failures, () => _root.SizeChanged -= OnGeometryChanged);
+        Attempt(failures, () => _root.Unloaded -= OnUnloaded);
+        Attempt(failures, _modalInput.Dispose);
+        Attempt(failures, _overlayInput.Dispose);
+        // Retry only entries left physically attached by an earlier failed close.
+        var residual = _residual.ToArray();
+        _residual.Clear();
+        foreach (var entry in residual) DetachEntry(entry, failures);
+        if (CloseFrom(0, UiOverlayCloseReason.WindowClosed, restoreFocus: false) is { } close)
+            failures.Add(close);
+        Attempt(failures, ObserveAnchorPaths);
+        Attempt(failures, () => _setModal(false));
+        _residual.Clear();
+        _placementQueued = false;
+        if (failures.Count != 0)
+        {
+            var failure = new AggregateException("Overlay shutdown failed.", failures).Flatten();
+            Record("overlay.shutdown", failure);
+            throw failure;
+        }
+    }
+
+    private Entry? Top => _entries.Count == 0 ? null : _entries[^1];
+
+    private ValueTask<UiInputOutcome> Route(UiInputRequest input, bool modal)
+    {
+        if (_disposed) return ValueTask.FromResult(default(UiInputOutcome));
+        if (_changing) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
+        if (_faulted) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Failed,
+            LastError ?? new("overlay.faulted", "The overlay host requires recreation.")));
+        if (Top is not { } top || (top.Plane == ModalLayer) != modal ||
+            !modal && !OverlayLayer.IsEnabled) return ValueTask.FromResult(default(UiInputOutcome));
+        if (input.Action is not (UiInputAction.Back or UiInputAction.Cancel))
+            return ValueTask.FromResult(modal ? new UiInputOutcome(UiInputStatus.Cancelled) : default);
+        if (!top.Options.DismissOnBack) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
+        var failure = CloseFrom(_entries.Count - 1, UiOverlayCloseReason.Back, restoreFocus: true);
+        return ValueTask.FromResult(failure is null ? new UiInputOutcome(UiInputStatus.Handled)
+            : new UiInputOutcome(UiInputStatus.Failed, LastError));
+    }
+
+    private Exception? CloseFrom(int index, UiOverlayCloseReason reason, bool restoreFocus)
+    {
+        if (index >= _entries.Count) return null;
+        bool wasChanging = _changing;
+        var focus = _entries[index].PreviousFocus;
+        var closed = _entries.GetRange(index, _entries.Count - index);
+        var failures = new List<Exception>();
+        _changing = true;
+        _entries.RemoveRange(index, closed.Count);
+        try
+        {
+            for (int i = closed.Count - 1; i >= 0; i--)
+            {
+                var entry = closed[i];
+                DetachEntry(entry, failures);
+                if (entry.Frame.Parent is not null || entry.Content.Parent is not null ||
+                    entry.Blocker?.Parent is not null)
+                {
+                    _faulted = true;
+                    failures.Add(new InvalidOperationException("A dismissed overlay still has attached visual elements."));
+                    _residual.Add(entry);
+                }
+            }
+
+            Attempt(failures, ObserveAnchorPaths);
+            if (Top is { } top) top.Focused = false;
+            int beforeActivation = failures.Count;
+            ApplyActiveEntry(failures);
+            if (failures.Count != beforeActivation) _faulted = true;
+            if (restoreFocus && !_disposed && !_faulted)
+                Attempt(failures, () =>
+                {
+                    // Never restore focus behind a remaining modal or popover.
+                    if (Top is { } active)
+                    {
+                        if (focus is not null && BelongsTo(focus, active.Content) && TryFocus(focus))
+                            active.Focused = true;
+                        else FocusEntry(active);
+                    }
+                    else TryFocus(focus);
+                });
+        }
+        finally
+        {
+            UiError? error = failures.Count == 0 ? null : Record("overlay.close",
+                new AggregateException("One or more overlay close steps failed.", failures).Flatten());
+            // Complete every session once even if native detachment failed.
+            for (int i = 0; i < closed.Count; i++)
+                closed[i].Session.Complete(i == 0 || reason == UiOverlayCloseReason.WindowClosed
+                    ? reason : UiOverlayCloseReason.ParentClosed, error);
+            EndChange(wasChanging);
+        }
+        return failures.Count == 0 ? null : new AggregateException(failures).Flatten();
+    }
+
+    private void DetachEntry(Entry entry, List<Exception> failures)
+    {
+        // Disable interaction first; a failed native removal must not leave a clickable ghost.
+        Attempt(failures, () => entry.Frame.InputTransparent = true);
+        Attempt(failures, () => entry.Frame.IsEnabled = false);
+        Attempt(failures, () => _setAppearance(entry.Frame, false));
+        Attempt(failures, () => entry.Frame.Loaded -= OnFrameLoaded);
+        Attempt(failures, () => entry.Frame.SizeChanged -= OnGeometryChanged);
+        Attempt(failures, () => entry.Content.MeasureInvalidated -= OnGeometryChanged);
+        if (entry.Blocker is { } blocker)
+        {
+            Attempt(failures, () => blocker.InputTransparent = true);
+            Attempt(failures, () => blocker.IsEnabled = false);
+            Attempt(failures, () => blocker.GestureRecognizers.Clear());
+            Attempt(failures, () =>
+            {
+                if (entry.Plane.Children.Contains(blocker)) entry.Plane.Children.Remove(blocker);
+            });
+        }
+        Attempt(failures, () =>
+        {
+            if (entry.Plane.Children.Contains(entry.Frame)) entry.Plane.Children.Remove(entry.Frame);
+        });
+        Attempt(failures, () =>
+        {
+            if (entry.Frame.Children.Contains(entry.Content)) entry.Frame.Children.Remove(entry.Content);
+        });
+    }
+
+    private void SetActiveEntry()
+    {
+        var failures = new List<Exception>();
+        ApplyActiveEntry(failures);
+        if (failures.Count != 0) throw new AggregateException(failures).Flatten();
+    }
+
+    private void ApplyActiveEntry(List<Exception> failures)
+    {
+        var top = Top;
+        foreach (var entry in _entries)
+        {
+            bool active = ReferenceEquals(entry, top);
+            Attempt(failures, () => entry.Frame.IsEnabled = active);
+            Attempt(failures, () => entry.Frame.InputTransparent = !active);
+            if (entry.Blocker is { } blocker) Attempt(failures, () => blocker.InputTransparent = !active);
+        }
+        Attempt(failures, () => _setModal(top?.Plane == ModalLayer));
+    }
+
+    private static void Attempt(List<Exception> failures, Action action)
+    {
+        try { action(); }
+        catch (Exception failure) { failures.Add(failure); }
+    }
+
+    private UiError Record(string code, Exception failure) =>
+        LastError = new(code, string.IsNullOrWhiteSpace(failure.Message) ? "Overlay operation failed." : failure.Message);
+
+    private void EndChange(bool previous)
+    {
+        _changing = previous;
+        if (!_changing && _unloadPending)
+        {
+            _unloadPending = false;
+            CloseFrom(0, UiOverlayCloseReason.WindowClosed, restoreFocus: false);
+        }
+    }
+
+    private void RefreshPlacement()
+    {
+        _placementQueued = false;
+        if (_changing || _placementSuspended || _disposed || _faulted || _entries.Count == 0) return;
+        _changing = true;
+        int current = 0;
+        try
+        {
+            if (_anchorPathsChanged) ObserveAnchorPaths();
+            var viewport = new Size(_root.Width, _root.Height);
+            bool measured = viewport.Width > 0 && viewport.Height > 0;
+            var limit = measured ? UiOverlayPlacement.Available(viewport) : default;
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                current = i;
+                var entry = _entries[i];
+                Rect? anchorBounds = null;
+                if (entry.Options.Anchor is { } anchor)
+                {
+                    bool visible = BelongsTo(anchor, _root, requireVisible: true);
+                    bool anchorMeasured = measured && anchor.Width > 0 && anchor.Height > 0;
+                    if (visible && anchorMeasured) anchorBounds = UiOverlayPlacement.AnchorBounds(anchor, _root, viewport);
+                    if (!visible || anchorMeasured && anchorBounds is null)
+                    {
+                        CloseFrom(i, UiOverlayCloseReason.AnchorUnavailable, restoreFocus: true);
+                        break;
+                    }
+                    if (anchorBounds is null)
+                    {
+                        AbsoluteLayout.SetLayoutBounds(entry.Frame, Rect.Zero);
+                        continue;
+                    }
+                }
+                if (!measured) continue;
+                var desired = ((IView)entry.Content).Measure(limit.Width, limit.Height);
+                var bounds = UiOverlayPlacement.Place(viewport, desired, anchorBounds);
+                if (AbsoluteLayout.GetLayoutBounds(entry.Frame) != bounds) AbsoluteLayout.SetLayoutBounds(entry.Frame, bounds);
+            }
+        }
+        catch (Exception failure)
+        {
+            Record("overlay.placement", failure);
+            // A faulty measure/layout callback should not escape the native dispatcher
+            // or be retried on every geometry event.
+            CloseFrom(current, UiOverlayCloseReason.Faulted, restoreFocus: true);
+        }
+        finally { EndChange(false); }
+        if (!_disposed && !_faulted && Top is { } top && top.Frame.IsLoaded && top.Frame.Width > 0 && !top.Focused)
+        {
+            _changing = true;
+            try { FocusEntry(top); }
+            catch (Exception failure) { top.Focused = true; Record("overlay.focus", failure); }
+            finally { EndChange(false); }
+        }
+    }
+
+    private void ObserveAnchorPaths()
+    {
+        _anchorPathsChanged = false;
+        var needed = new HashSet<VisualElement>();
+        foreach (var entry in _entries)
+        {
+            for (Element? element = entry.Options.Anchor; element is not null && !ReferenceEquals(element, _root); element = element.Parent)
+                if (element is VisualElement view) needed.Add(view);
+        }
+        foreach (var element in _anchorPath)
+        {
+            if (needed.Contains(element)) continue;
+            element.PropertyChanged -= OnAnchorChanged;
+            element.ParentChanged -= OnAnchorParentChanged;
+            if (element is ScrollView scroll) scroll.Scrolled -= OnScrolled;
+        }
+        foreach (var element in needed)
+        {
+            if (_anchorPath.Contains(element)) continue;
+            element.PropertyChanged += OnAnchorChanged;
+            element.ParentChanged += OnAnchorParentChanged;
+            if (element is ScrollView scroll) scroll.Scrolled += OnScrolled;
+        }
+        _anchorPath.Clear();
+        _anchorPath.UnionWith(needed);
+    }
+
+    private void VerifyAccess()
+    {
+        if (_owner.IsDispatchRequired || _changing)
+            throw new InvalidOperationException("Update overlays on their window dispatcher outside a visual tree change.");
+    }
+
+    private void QueuePlacement()
+    {
+        if (_disposed || _faulted || _changing || _placementSuspended || _placementQueued || _entries.Count == 0) return;
+        _placementQueued = true;
+        try
+        {
+            if (!_owner.TryDispatch(RefreshPlacement))
+            {
+                _placementQueued = false;
+                Record("overlay.dispatch", new InvalidOperationException("The dispatcher rejected overlay placement."));
+            }
+        }
+        catch (Exception failure)
+        {
+            _placementQueued = false;
+            Record("overlay.dispatch", failure);
+        }
+    }
+
+    private void OnGeometryChanged(object? sender, EventArgs args) => QueuePlacement();
+    private void OnScrolled(object? sender, ScrolledEventArgs args) => QueuePlacement();
+    private void OnUnloaded(object? sender, EventArgs args)
+    {
+        if (_changing) { _unloadPending = true; return; }
+        CloseFrom(0, UiOverlayCloseReason.WindowClosed, restoreFocus: false);
+    }
+
+    private void OnAnchorParentChanged(object? sender, EventArgs args)
+    {
+        _anchorPathsChanged = true;
+        QueuePlacement();
+    }
+
+    private void OnAnchorChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(VisualElement.Width) or nameof(VisualElement.Height) or nameof(VisualElement.X) or
+            nameof(VisualElement.Y) or nameof(VisualElement.TranslationX) or nameof(VisualElement.TranslationY) or
+            nameof(VisualElement.IsVisible) || args.PropertyName == nameof(VisualElement.Opacity) && sender is VisualElement { Opacity: <= 0 })
+            QueuePlacement();
+    }
+
+    private void OnFrameLoaded(object? sender, EventArgs args)
+    {
+        if (Top is { } entry && ReferenceEquals(entry.Frame, sender)) QueuePlacement();
+    }
+
+    private void FocusEntry(Entry entry)
+    {
+        entry.Focused = true;
+        var target = entry.Options.InitialFocus ?? Find(entry.Content, static view =>
+            view.IsEnabled && view.IsVisible && view is Button or InputView or Picker or CheckBox or RadioButton);
+        if (!TryFocus(target)) entry.Focused = false;
+    }
+
+    private bool TryFocus(VisualElement? view)
+    {
+        if (view is not { Handler: not null } || !BelongsTo(view, _root, requireVisible: true)) return false;
+        for (Element? element = view; element is not null; element = element.Parent)
+            if (element is VisualElement { IsEnabled: false }) return false;
+        return view.Focus();
+    }
+
+    private static VisualElement? Find(IVisualTreeElement root, Func<VisualElement, bool> predicate)
+    {
+        if (root is VisualElement view && predicate(view)) return view;
+        foreach (var child in root.GetVisualChildren())
+            if (Find(child, predicate) is { } match) return match;
+        return null;
+    }
+
+    private static bool BelongsTo(VisualElement view, VisualElement root, bool requireVisible = false)
+    {
+        for (Element? element = view; element is not null; element = element.Parent)
+        {
+            if (requireVisible && element is VisualElement visual && (!visual.IsVisible || visual.Opacity <= 0)) return false;
+            if (ReferenceEquals(element, root)) return true;
+        }
+        return false;
+    }
+
+    private static AbsoluteLayout CreateLayer() => new()
+    {
+        InputTransparent = true, CascadeInputTransparent = false, IsClippedToBounds = true,
+        SafeAreaEdges = SafeAreaEdges.None,
+    };
+
+    private sealed class Entry(UiOverlaySession session, UiOverlayOptions options, AbsoluteLayout plane, View content, VisualElement? previousFocus)
+    {
+        internal UiOverlaySession Session { get; } = session;
+        internal UiOverlayOptions Options { get; } = options;
+        internal AbsoluteLayout Plane { get; } = plane;
+        internal View Content { get; } = content;
+        internal VisualElement? PreviousFocus { get; } = previousFocus;
+        internal Grid Frame { get; } = new() { IsClippedToBounds = true };
+        internal BoxView? Blocker { get; set; }
+        internal bool Focused { get; set; }
+    }
+}

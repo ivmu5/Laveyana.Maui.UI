@@ -44,6 +44,23 @@ jobs:
             )
             check(path)
 
+    def test_release_is_never_triggered_by_verification_or_merge(self):
+        from pathlib import Path
+        import yaml
+        from check_workflows import StrictLoader
+
+        root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        self.assertFalse((root / "automatic-release.yml").exists())
+        for path in root.glob("*.yml"):
+            source = path.read_text(encoding="utf-8")
+            workflow = yaml.load(source, Loader=StrictLoader)
+            if path.name == "publish-nuget.yml":
+                self.assertEqual(workflow["on"], {"release": {"types": ["published"]}})
+            else:
+                self.assertNotIn("gh release create ", source)
+                self.assertNotIn("dotnet nuget push ", source)
+                self.assertNotIn("publish-nuget.yml", source)
+
     def test_shell_expansions_remain_valid(self):
         validate_expressions('run: |\n  version="${VERSION_TAG#v}"\n  echo "${flags[@]}"')
 

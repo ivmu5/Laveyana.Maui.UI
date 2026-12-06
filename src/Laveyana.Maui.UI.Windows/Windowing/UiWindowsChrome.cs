@@ -1,4 +1,5 @@
 using Microsoft.Maui.Graphics;
+using Laveyana.Maui.UI.Input;
 using Laveyana.Maui.UI.Themes;
 using System.Diagnostics;
 using Microsoft.UI.Input;
@@ -63,7 +64,9 @@ public sealed class UiWindowsChrome : IDisposable
     private readonly TranslateTransform _translation = new();
     private readonly UISettings _uiSettings = new();
     private readonly NativeKeyboardAccelerator _f11;
-    private readonly NativeKeyboardAccelerator _escape;
+    private readonly NativeKeyboardAccelerator? _escape;
+    private readonly IDisposable? _escapeTarget;
+    private readonly IDisposable? _fullscreenEscapeTarget;
     private XamlRoot? _xamlRoot;
     private bool _captionVisible = true, _disposed, _updatingRegions;
     private long _started;
@@ -213,11 +216,19 @@ public sealed class UiWindowsChrome : IDisposable
 
         _f11 = new NativeKeyboardAccelerator { Key = VirtualKey.F11 };
         _f11.Invoked += OnFullscreenHotkey;
-        _escape = new NativeKeyboardAccelerator { Key = VirtualKey.Escape };
-        _escape.Invoked += OnEscapeHotkey;
         _root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
         _root.KeyboardAccelerators.Add(_f11);
-        _root.KeyboardAccelerators.Add(_escape);
+        if (options.InputRouter is { } input)
+        {
+            _escapeTarget = input.Register(UiInputLayer.Workspace, OnInput);
+            _fullscreenEscapeTarget = input.Register(UiInputLayer.Focus, OnFullscreenEscape);
+        }
+        else
+        {
+            _escape = new NativeKeyboardAccelerator { Key = VirtualKey.Escape };
+            _escape.Invoked += OnEscapeHotkey;
+            _root.KeyboardAccelerators.Add(_escape);
+        }
         Prepare(native);
         UpdateLayout();
         ApplyColors();
@@ -284,6 +295,21 @@ public sealed class UiWindowsChrome : IDisposable
         if (!IsFullscreen) return;
         ExitFullscreen();
         e.Handled = true;
+    }
+
+    private ValueTask<UiInputOutcome> OnFullscreenEscape(UiInputRequest input, CancellationToken cancellationToken)
+    {
+        if (input.Gesture != UiInputGesture.Escape || input.Action != UiInputAction.Back || !IsFullscreen)
+            return ValueTask.FromResult(default(UiInputOutcome));
+        ExitFullscreen();
+        return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Handled));
+    }
+
+    private ValueTask<UiInputOutcome> OnInput(UiInputRequest input, CancellationToken cancellationToken)
+    {
+        if (input.Action != UiInputAction.Cancel || !IsFullscreen) return ValueTask.FromResult(default(UiInputOutcome));
+        ExitFullscreen();
+        return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Handled));
     }
 
     /// <summary>Переключает полноэкранное состояние.</summary>
@@ -470,9 +496,14 @@ public sealed class UiWindowsChrome : IDisposable
         _disposed = true;
         CompositionTarget.Rendering -= OnFrame;
         _root.KeyboardAccelerators.Remove(_f11);
-        _root.KeyboardAccelerators.Remove(_escape);
         _f11.Invoked -= OnFullscreenHotkey;
-        _escape.Invoked -= OnEscapeHotkey;
+        _escapeTarget?.Dispose();
+        _fullscreenEscapeTarget?.Dispose();
+        if (_escape is not null)
+        {
+            _root.KeyboardAccelerators.Remove(_escape);
+            _escape.Invoked -= OnEscapeHotkey;
+        }
         _root.RemoveHandler(UIElement.PointerMovedEvent, (PointerEventHandler)OnPointer);
         _root.PointerExited -= OnPointer;
         _root.PointerEntered -= OnPointer;

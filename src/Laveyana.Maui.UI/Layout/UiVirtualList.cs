@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Microsoft.Maui;
 using Microsoft.Maui.Layouts;
 
 namespace Laveyana.Maui.UI.Layout;
@@ -20,11 +22,17 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
     private readonly double _rowHeight, _spacing;
     private readonly int _overscan;
     private bool _refreshing, _refreshAgain, _rebindAgain, _unloaded;
+    private bool _anchorDispatchQueued, _awaitingAnchorLayout;
+    private double? _pendingAnchor, _requestedAnchor;
+    private long _anchorRequest;
 
     /// <summary>Количество реально созданных и привязанных строк.</summary>
     public int RealizedCount => _visible.Count;
     /// <summary>Текущий снимок моделей строк.</summary>
     public IReadOnlyList<TItem> Items => _items;
+
+    /// <summary>Optionally retains the top visible item's stable key and in-row offset when models are replaced.</summary>
+    public Func<TItem, object?>? ScrollAnchorKey { get; set; }
 
     /// <summary>Виртуализирует список моделей с одинаковой высотой строк.</summary>
     public UiVirtualList(double rowHeight, Func<TRow> create, Action<TRow, TItem, int> bind,
@@ -44,7 +52,12 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
         Scrolled += (_, _) => RefreshCore(stateChanged: true);
         SizeChanged += (_, _) => RefreshCore(stateChanged: true);
         Unloaded += (_, _) => { _unloaded = true; RefreshCore(stateChanged: true); };
-        Loaded += (_, _) => { _unloaded = false; RefreshCore(stateChanged: true); };
+        Loaded += (_, _) => { _unloaded = false; RefreshCore(stateChanged: true); QueueAnchor(); };
+        _canvas.SizeChanged += (_, _) =>
+        {
+            _awaitingAnchorLayout = false;
+            QueueAnchor();
+        };
     }
 
     /// <summary>Заменяет модели, пересоздавая текущие привязки.</summary>
@@ -100,8 +113,10 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
                 {
                     _pendingItems = null;
                     previous = _items;
-                    _items = items;
                     double extent = UiVirtualListMath.Extent(items.Length, _rowHeight, _spacing);
+                    double? anchor = ResolveAnchor(previous, items, extent);
+                    _items = items;
+                    if (anchor is { } offset) RestoreAnchor(offset, extent);
                     if (_canvas.HeightRequest != extent) _canvas.HeightRequest = extent;
                 }
                 if (_unloaded)
@@ -156,6 +171,57 @@ public sealed class UiVirtualList<TItem, TRow> : ScrollView where TItem : class 
                 _bind(row, _items[index], index);
         }
         while (_pool.Count > end - first) _pool.Pop();
+    }
+
+    private double? ResolveAnchor(IReadOnlyList<TItem> oldItems, IReadOnlyList<TItem> nextItems, double extent)
+    {
+        if (ScrollAnchorKey is not { } keySelector || oldItems.Count == 0 || !double.IsFinite(Height) || Height <= 0) return null;
+        double position = Math.Max(0, _pendingAnchor ?? _requestedAnchor ?? ScrollY);
+        double stride = _rowHeight + _spacing;
+        int index = (int)Math.Clamp(Math.Floor(position / stride), 0, oldItems.Count - 1);
+        object? key = keySelector(oldItems[index]);
+        if (key is not null && (index >= nextItems.Count || !Equals(key, keySelector(nextItems[index]))))
+        {
+            for (int i = 0; i < nextItems.Count; i++)
+            {
+                if (!Equals(key, keySelector(nextItems[i]))) continue;
+                position = i * stride + position - index * stride;
+                break;
+            }
+        }
+        return Math.Clamp(position, 0, Math.Max(0, extent - Height));
+    }
+
+    private void RestoreAnchor(double offset, double extent)
+    {
+        if (Handler is null)
+        {
+            ((IScrollView)this).VerticalOffset = offset;
+            return;
+        }
+        _pendingAnchor = offset;
+        _awaitingAnchorLayout = Math.Abs(_canvas.Height - extent) > .5;
+        QueueAnchor();
+    }
+
+    private void QueueAnchor()
+    {
+        if (_anchorDispatchQueued || _awaitingAnchorLayout || _pendingAnchor is null || _unloaded || Handler is null) return;
+        _anchorDispatchQueued = true;
+        if (!Dispatcher.Dispatch(() => _ = ApplyAnchorAsync())) _anchorDispatchQueued = false;
+    }
+
+    private async Task ApplyAnchorAsync()
+    {
+        _anchorDispatchQueued = false;
+        if (_unloaded || _awaitingAnchorLayout || Handler is null || _pendingAnchor is not { } offset) return;
+        _pendingAnchor = null;
+        if (Math.Abs(ScrollY - offset) <= .5 && _requestedAnchor is null) return;
+        long request = ++_anchorRequest;
+        _requestedAnchor = offset;
+        try { await ScrollToAsync(ScrollX, offset, animated: false); }
+        catch (Exception failure) { Debug.WriteLine(failure); }
+        finally { if (request == _anchorRequest) _requestedAnchor = null; }
     }
 
     private void DetachAll()

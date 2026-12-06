@@ -1,3 +1,4 @@
+using Laveyana.Maui.UI.Input;
 using Microsoft.Maui.Graphics;
 
 namespace Laveyana.Maui.UI.Windows.Windowing;
@@ -38,6 +39,8 @@ public sealed class UiChromeOptions
     public Color Text { get; set; } = Color.FromArgb("#F0F5FC");
     /// <summary>Акцентный цвет элементов.</summary>
     public Color Accent { get; set; } = Color.FromArgb("#58E5FC");
+    /// <summary>Общий маршрутизатор окна, через который Escape выходит из полноэкранного режима.</summary>
+    public UiInputRouter? InputRouter { get; set; }
     /// <summary>Список вкладок заголовка.</summary>
     public IList<UiChromeTab> Tabs { get; } = new List<UiChromeTab>();
 

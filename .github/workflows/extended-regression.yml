@@ -33,7 +33,9 @@ jobs:
           python-version: '3.12'
       - run: dotnet restore tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj
       - run: dotnet build tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release --no-restore
-      - name: Repeat suite five times
+      - run: dotnet restore tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj
+      - run: dotnet build tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release --no-restore
+      - name: Repeat UI and Core suites five times
         shell: pwsh
         run: |
           $failed = $false
@@ -41,6 +43,10 @@ jobs:
             dotnet test tests/Laveyana.Maui.UI.Tests/Laveyana.Maui.UI.Tests.csproj -c Release --no-build --no-restore --logger 'trx;LogFileName=repeat.trx' --results-directory "artifacts/trx/$index"
             if ($LASTEXITCODE -ne 0) { $failed = $true }
             python tools/check_trx.py "artifacts/trx/$index/repeat.trx"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            dotnet test tests/Laveyana.Maui.UI.Core.Tests/Laveyana.Maui.UI.Core.Tests.csproj -c Release --no-build --no-restore --logger 'trx;LogFileName=core.trx' --results-directory "artifacts/trx/$index"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            python tools/check_trx.py "artifacts/trx/$index/core.trx"
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }
