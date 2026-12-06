@@ -13,7 +13,7 @@ Laveyana.Maui.UI builds use the four-component format `v.YY.MM.vv`.
 
 Examples include `0.26.11.1` for the first early release in November 2026, `0.26.11.2` for the next November release, `0.26.12.1` for the first December release, and `1.27.01.1` for a January 2027 stable-series release.
 
-Assign a new monthly sequence when preparing a release. Commits and CI runs use the current source version. Start `vv` again at `1` when the month changes. Change `v` as a separate library lifecycle decision. `Laveyana.Maui.UI`, `Laveyana.Maui.UI.Windows`, and `Laveyana.Maui.UI.Android` all use the same value from the root `Directory.Build.props`.
+Assign a new monthly sequence when preparing a release. Commits and CI runs use the current source version. Start `vv` again at `1` when the month or global version changes. Change `v` as a separate library lifecycle decision. For example, `1.26.12.1` is the first V1 release in December 2026. `Laveyana.Maui.UI`, `Laveyana.Maui.UI.Windows`, and `Laveyana.Maui.UI.Android` all use the same value from the root `Directory.Build.props`.
 
 ## GitHub and NuGet
 
