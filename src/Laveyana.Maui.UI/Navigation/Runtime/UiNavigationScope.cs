@@ -148,14 +148,15 @@ public sealed class UiNavigationScope : IAsyncDisposable
             var before = Snapshot;
             if (before.Current is null) return new(UiNavigationStatus.NotHandled, before);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Stopping);
-            linked.Token.ThrowIfCancellationRequested();
+            ThrowIfStopping(linked.Token);
             var change = new UiNavigationPresentation(action, before.Current, null);
-            if (!await _presenter.CanLeaveAsync(change, linked.Token).ConfigureAwait(false))
-                return new(UiNavigationStatus.Rejected, Snapshot);
-            linked.Token.ThrowIfCancellationRequested();
+            bool canLeave = await _presenter.CanLeaveAsync(change, linked.Token).ConfigureAwait(false);
+            ThrowIfStopping(linked.Token);
+            if (!canLeave) return new(UiNavigationStatus.Rejected, Snapshot);
             return ReferenceEquals(before, Snapshot) ? new(UiNavigationStatus.NotHandled, before)
                 : new(UiNavigationStatus.Superseded, Snapshot);
         }
+        catch (OperationCanceledException) { return new(UiNavigationStatus.Cancelled, Snapshot); }
         finally
         {
             frame.Close();
@@ -358,25 +359,34 @@ public sealed class UiNavigationScope : IAsyncDisposable
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Stopping);
             var token = linked.Token;
+            ThrowIfStopping(token);
             var before = Snapshot;
             if (expected is not null && !ReferenceEquals(expected, before)) return new(UiNavigationStatus.Superseded, before);
             var next = plan(before);
             if (next is null) return new(emptyStatus, before);
-            token.ThrowIfCancellationRequested();
+            ThrowIfStopping(token);
             var presentation = new UiNavigationPresentation(action, before.Current, next.Current) { ProposedSnapshot = next };
-            if (presentation.Previous is not null && !await _presenter.CanLeaveAsync(presentation, token).ConfigureAwait(false))
-                return new(UiNavigationStatus.Rejected, Snapshot);
+            if (presentation.Previous is not null)
+            {
+                bool canLeave = await _presenter.CanLeaveAsync(presentation, token).ConfigureAwait(false);
+                ThrowIfStopping(token);
+                if (!canLeave) return new(UiNavigationStatus.Rejected, Snapshot);
+            }
 
-            token.ThrowIfCancellationRequested();
+            ThrowIfStopping(token);
             if (!ReferenceEquals(before, Snapshot)) return new(UiNavigationStatus.Superseded, Snapshot);
             activation = await _presenter.PrepareAsync(presentation, token).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The presenter did not prepare a transition.");
             await _commit.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(before, Snapshot) || _service is { } service &&
-                    !await service.IsPathCurrentAsync(token).ConfigureAwait(false)) return new(UiNavigationStatus.Superseded, Snapshot);
+                ThrowIfStopping(token);
+                bool current = ReferenceEquals(before, Snapshot) && (_service is not { } service ||
+                    await service.IsPathCurrentAsync(token).ConfigureAwait(false));
+                // CancelAsync may still be propagating linked-token callbacks. Closing
+                // admission is authoritative at this last checkpoint before application.
+                ThrowIfStopping(token);
+                if (!current) return new(UiNavigationStatus.Superseded, Snapshot);
 
                 try { await activation.ApplyAsync(token).ConfigureAwait(false); }
                 catch (Exception failure)
@@ -414,6 +424,13 @@ public sealed class UiNavigationScope : IAsyncDisposable
                 catch (Exception failure) { LastCallbackError = Error("navigation.cleanup", failure); }
             }
         }
+    }
+
+    private void ThrowIfStopping(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (IsClosing || _lifetime.Stopping.IsCancellationRequested || _service?.IsClosing == true)
+            throw new OperationCanceledException("Navigation is closing.", token);
     }
 
     private bool TryBeginOperation(CancellationToken cancellationToken)
