@@ -44,7 +44,7 @@ jobs:
             )
             check(path)
 
-    def test_release_is_never_triggered_by_verification_or_merge(self):
+    def test_publisher_is_only_release_entry_point(self):
         from pathlib import Path
         import yaml
         from check_workflows import StrictLoader
@@ -54,12 +54,39 @@ jobs:
         for path in root.glob("*.yml"):
             source = path.read_text(encoding="utf-8")
             workflow = yaml.load(source, Loader=StrictLoader)
-            if path.name == "publish-nuget.yml":
-                self.assertEqual(workflow["on"], {"release": {"types": ["published"]}})
-            else:
+            if path.name != "publish-nuget.yml":
                 self.assertNotIn("gh release create ", source)
                 self.assertNotIn("dotnet nuget push ", source)
-                self.assertNotIn("publish-nuget.yml", source)
+                self.assertNotIn("id-token: write", source)
+                continue
+            triggers = workflow["on"]
+            self.assertEqual(triggers["workflow_run"], {
+                "workflows": ["Verify"], "types": ["completed"], "branches": ["master"]
+            })
+            self.assertEqual(triggers["release"], {"types": ["published"]})
+            self.assertEqual(set(triggers), {"workflow_run", "release", "workflow_dispatch"})
+            self.assertEqual(triggers["workflow_dispatch"]["inputs"]["release_tag"]["required"], "true")
+            jobs = workflow["jobs"]
+            select = jobs["select"]
+            for condition in ("conclusion == 'success'", "event == 'push'",
+                              "head_branch == 'master'", "head_repository.full_name == github.repository",
+                              "github.ref == 'refs/heads/master'"):
+                self.assertIn(condition, select["if"])
+            script = select["steps"][1]["run"]
+            for guard in ("git ls-remote --exit-code", "Release $tag already exists",
+                          "Verify is not for the latest master commit", "git merge-base --is-ancestor",
+                          "Release tag does not resolve to the verified commit"):
+                self.assertIn(guard, script)
+            self.assertEqual(select["permissions"], {"contents": "write"})
+            self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "false")
+            for name in ("prepare", "prepare-android", "publish"):
+                job = jobs[name]
+                self.assertIn("select", job["needs"])
+                self.assertEqual(job["if"], "needs.select.outputs.publish == 'true'")
+                self.assertEqual(job["steps"][0]["with"]["ref"], "${{ needs.select.outputs.sha }}")
+            self.assertEqual(jobs["publish"]["environment"], "nuget-release")
+            self.assertEqual(jobs["publish"]["permissions"]["id-token"], "write")
+            self.assertIn("Inspect all three packages before acquiring publishing credentials", source)
 
     def test_shell_expansions_remain_valid(self):
         validate_expressions('run: |\n  version="${VERSION_TAG#v}"\n  echo "${flags[@]}"')
