@@ -36,6 +36,8 @@ public sealed record UiJobSnapshot(UiJobStatus Status, int Attempt, double? Prog
 /// <summary>Represents a job whose completion can be used as a prerequisite.</summary>
 public abstract class UiJobHandle
 {
+    // Also captured by cancellation callbacks and retry predicates during job execution.
+    internal static readonly AsyncLocal<UiJobHandle?> CurrentExecution = new();
     private readonly UiLifetime _lifetime = new();
     private readonly object _stateGate = new();
     private UiJobSnapshot _snapshot = new(UiJobStatus.Queued, 0, null);
@@ -77,8 +79,41 @@ public abstract class UiJobHandle
         }
     }
 
+    /// <summary>Requests shared cancellation without joining cancellation callbacks.</summary>
+    /// <remarks>May be called from a running job. Cancellation remains cooperative.</remarks>
+    public void RequestCancellation() => ObserveFailure(CancelCoreAsync().AsTask());
+
     /// <summary>Requests cancellation of the shared job and waits for cancellation callbacks.</summary>
-    public ValueTask CancelAsync() => Finished.IsCompleted ? ValueTask.CompletedTask : _lifetime.DisposeAsync();
+    /// <exception cref="InvalidOperationException">Called from unfinished job execution.
+    /// Use <see cref="RequestCancellation"/> instead.</exception>
+    public ValueTask CancelAsync()
+    {
+        if (Finished.IsCompleted) return ValueTask.CompletedTask;
+        VerifyExternalJoin("Use RequestCancellation from a running job.");
+        return CancelCoreAsync();
+    }
+
+    internal ValueTask CancelCoreAsync() =>
+        Finished.IsCompleted ? ValueTask.CompletedTask : _lifetime.DisposeAsync();
+
+    internal static void VerifyExternalJoin(string message)
+    {
+        if (CurrentExecution.Value is { } current && !current.Finished.IsCompleted)
+            throw new InvalidOperationException(message);
+    }
+
+    // Observe failures without changing the original task's result for external joiners.
+    internal static void ObserveFailure(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+        _ = task.ContinueWith(static completed => { _ = completed.Exception; },
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted |
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
 
     internal async ValueTask WaitWhilePausedAsync()
     {
@@ -135,8 +170,8 @@ public sealed class UiJobHandle<TResult> : UiJobHandle
     /// <exception cref="InvalidOperationException">A running job tries to wait directly. Use its context to wait for another job.</exception>
     public ValueTask<UiResult<TResult>> WaitAsync(CancellationToken cancellationToken = default)
     {
-        if (!Finished.IsCompleted && UiJobContext.Current.Value is { IsActive: true })
-            throw new InvalidOperationException("Use the running context to wait for a job with its permits released.");
+        if (!Finished.IsCompleted)
+            VerifyExternalJoin("Use the running context to wait for a job with its permits released.");
         return new(_completion.Task.WaitAsync(cancellationToken));
     }
 

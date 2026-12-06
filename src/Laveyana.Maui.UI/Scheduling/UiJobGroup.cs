@@ -28,6 +28,11 @@ public sealed class UiJobGroup : IAsyncDisposable
         UiKey<TResult>? singleFlight = null, IEnumerable<UiJobHandle>? dependencies = null) =>
         _scheduler.Submit(this, options, operation, singleFlight, dependencies);
 
+    /// <summary>Closes admission and requests cancellation without joining unfinished jobs.</summary>
+    /// <remarks>May be called from a job. An external owner should subsequently await disposal.</remarks>
+    public void RequestStop() => _scheduler.RequestGroupStop(this);
+
     /// <summary>Closes admission, cancels remaining jobs and waits for their completion.</summary>
+    /// <exception cref="InvalidOperationException">Called from an unfinished job. Use <see cref="RequestStop"/>.</exception>
     public ValueTask DisposeAsync() => _scheduler.CloseGroupAsync(this);
 }

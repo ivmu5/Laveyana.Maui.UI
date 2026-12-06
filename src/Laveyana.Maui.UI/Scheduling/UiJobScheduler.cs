@@ -155,6 +155,15 @@ public sealed class UiJobScheduler : IAsyncDisposable
     private async Task RunAsync<T>(UiJobGroup group, UiJobHandle<T> handle, UiJobOptions options,
         Func<UiJobContext, ValueTask<T>> operation, UiKey<T>? singleFlight)
     {
+        var previous = UiJobHandle.CurrentExecution.Value;
+        UiJobHandle.CurrentExecution.Value = handle;
+        try { await RunJobAsync(group, handle, options, operation, singleFlight).ConfigureAwait(false); }
+        finally { UiJobHandle.CurrentExecution.Value = previous; }
+    }
+
+    private async Task RunJobAsync<T>(UiJobGroup group, UiJobHandle<T> handle, UiJobOptions options,
+        Func<UiJobContext, ValueTask<T>> operation, UiKey<T>? singleFlight)
+    {
         UiResult<T> result;
         try { result = await ExecuteAsync(handle, options, operation).ConfigureAwait(false); }
         catch (OperationCanceledException) when (handle.Token.IsCancellationRequested)
@@ -166,7 +175,7 @@ public sealed class UiJobScheduler : IAsyncDisposable
             result = UiResult<T>.Failure(new("job.failed", FailureMessage(failure)));
         }
 
-        try { await handle.CancelAsync().ConfigureAwait(false); }
+        try { await handle.CancelCoreAsync().ConfigureAwait(false); }
         catch (Exception cleanup)
         {
             _diagnostics?.TryWrite("scheduling", "job.cleanup.failed", EventLevel.Warning);
@@ -226,6 +235,15 @@ public sealed class UiJobScheduler : IAsyncDisposable
 
     internal ValueTask CloseGroupAsync(UiJobGroup group)
     {
+        UiJobHandle.VerifyExternalJoin("A running job cannot join group shutdown. Use RequestStop.");
+        return BeginGroupShutdown(group);
+    }
+
+    internal void RequestGroupStop(UiJobGroup group) =>
+        UiJobHandle.ObserveFailure(BeginGroupShutdown(group).AsTask());
+
+    private ValueTask BeginGroupShutdown(UiJobGroup group)
+    {
         TaskCompletionSource completion;
         UiJobHandle[] live;
         lock (_gate)
@@ -241,7 +259,7 @@ public sealed class UiJobScheduler : IAsyncDisposable
 
     private async Task CloseGroupCoreAsync(UiJobGroup group, UiJobHandle[] live, TaskCompletionSource completion)
     {
-        var cancellation = Task.WhenAll(live.Select(static job => job.CancelAsync().AsTask()));
+        var cancellation = Task.WhenAll(live.Select(static job => job.CancelCoreAsync().AsTask()));
         try { await cancellation.ConfigureAwait(false); }
         catch (Exception)
         {
@@ -257,8 +275,19 @@ public sealed class UiJobScheduler : IAsyncDisposable
         }
     }
 
+    /// <summary>Closes admission and requests cancellation of all groups without joining their work.</summary>
+    /// <remarks>May be called by a running job. An external owner should subsequently await disposal.</remarks>
+    public void RequestStop() => UiJobHandle.ObserveFailure(BeginShutdown().AsTask());
+
     /// <summary>Closes admission and waits for every group and active job to finish.</summary>
+    /// <exception cref="InvalidOperationException">Called from an unfinished job. Use <see cref="RequestStop"/>.</exception>
     public ValueTask DisposeAsync()
+    {
+        UiJobHandle.VerifyExternalJoin("A running job cannot join scheduler shutdown. Use RequestStop.");
+        return BeginShutdown();
+    }
+
+    private ValueTask BeginShutdown()
     {
         TaskCompletionSource completion;
         UiJobGroup[] groups;
@@ -275,7 +304,7 @@ public sealed class UiJobScheduler : IAsyncDisposable
 
     private async Task ShutdownAsync(UiJobGroup[] groups, TaskCompletionSource completion)
     {
-        var shutdown = Task.WhenAll(groups.Select(group => CloseGroupAsync(group).AsTask()));
+        var shutdown = Task.WhenAll(groups.Select(group => BeginGroupShutdown(group).AsTask()));
         try { await shutdown.ConfigureAwait(false); }
         catch (Exception)
         {
