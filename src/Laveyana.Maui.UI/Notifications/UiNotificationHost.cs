@@ -52,15 +52,30 @@ public sealed partial class UiNotificationHost : IDisposable
 
     /// <summary>Attaches a notification overlay to the provided grid. Use the same UI thread for all operations.</summary>
     public UiNotificationHost(Grid host, UiNotificationStyle? style = null, Func<double>? topInset = null)
+        : this(null, host, style, topInset)
+    {
+    }
+
+    private UiNotificationHost(Action? onFrameDemandChanged, Grid host, UiNotificationStyle? style, Func<double>? topInset)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         Style = style ?? new();
         ArgumentNullException.ThrowIfNull(Style.Policy);
         Style.Policy.Validate();
         _topInset = topInset ?? (() => 0);
-        InitializeNotifications();
-        _host.Loaded += OnLoaded;
-        _host.Unloaded += OnUnloaded;
+        _onFrameDemandChanged = onFrameDemandChanged;
+        try
+        {
+            InitializeNotifications();
+            _host.Loaded += OnLoaded;
+            _host.Unloaded += OnUnloaded;
+        }
+        catch (Exception failure)
+        {
+            try { Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException("Notification attachment and cleanup failed.", failure, cleanup).Flatten(); }
+            throw;
+        }
     }
 
     private void OnSizeChanged(object? sender, EventArgs args) => RefreshInsets();
