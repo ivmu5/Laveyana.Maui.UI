@@ -232,11 +232,19 @@ public sealed class UiNavigationService : IAsyncDisposable
                         reservation.Frame.CallerToken.IsCancellationRequested ||
                         !ReferenceEquals(reservation.Frame.Guard, reservation.Guard)) return;
                     dismiss = reservation.Dismiss;
-                    // Consume at most one attempt. Repeated inputs captured
-                    // during this guard cannot leak into the history queue.
+                    // Reserve the exact callback during the owner-thread
+                    // attempt; never route another target or queue a Back.
                     reservation.Dismiss = null;
                 }
-                if (dismiss is not null) result = dismiss();
+                if (dismiss is null) return;
+                result = dismiss();
+                // A temporarily covered confirmation may become top again.
+                // Retry only the same still-active registration after refusal.
+                if (result.Status == UiInputStatus.Cancelled)
+                    lock (_gate)
+                        if (ReferenceEquals(_guardDismissal, reservation) &&
+                            ReferenceEquals(reservation.Frame.Guard, reservation.Guard))
+                            reservation.Dismiss = dismiss;
             }, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
