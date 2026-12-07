@@ -1,4 +1,5 @@
 using Microsoft.Maui.Graphics;
+using Laveyana.Maui.UI.Layout;
 
 namespace Laveyana.Maui.UI.Overlays;
 
@@ -23,6 +24,21 @@ internal static class UiOverlayPlacement
         double y = height <= bottom - below || bottom - below >= above - top ? below : above - height;
         return new(Math.Clamp(target.X, left, viewport.Width - left - width),
             Math.Clamp(y, top, bottom - height), width, height);
+    }
+
+    internal static Rect PlaceAtPoint(Size viewport, Size desired, Point point)
+    {
+        var available = Available(viewport);
+        double width = Fit(desired.Width, available.Width);
+        double height = Fit(desired.Height, available.Height);
+        double left = Inset(viewport.Width), top = Inset(viewport.Height);
+        // Translate into the usable rectangle so tiny viewports can use zero
+        // inset on one axis without weakening the other axis' edge margin.
+        double x = Math.Clamp(point.X, left, viewport.Width - left) - left;
+        double y = Math.Clamp(point.Y, top, viewport.Height - top) - top;
+        var (placedX, placedY) = UiPopupPlacement.AtPoint(x, y, available.Width, available.Height,
+            width, height, edge: 0, gap: 4);
+        return new(left + placedX, top + placedY, width, height);
     }
 
     internal static Rect? AnchorBounds(VisualElement anchor, VisualElement root, Size viewport)
