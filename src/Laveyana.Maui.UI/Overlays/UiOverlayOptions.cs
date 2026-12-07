@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI.Core;
+using Microsoft.Maui.Graphics;
 
 namespace Laveyana.Maui.UI.Overlays;
 
@@ -7,6 +8,10 @@ public sealed class UiOverlayOptions
 {
     /// <summary>Places the overlay next to an element in the same window. The default centers it.</summary>
     public VisualElement? Anchor { get; init; }
+
+    /// <summary>Places the overlay at a fixed point in workspace-root device-independent coordinates.
+    /// Mutually exclusive with Anchor. The point is clamped to the current viewport after resizing.</summary>
+    public Point? AnchorPoint { get; init; }
 
     /// <summary>Blocks interaction with the workspace while the overlay is open.</summary>
     public bool IsModal { get; init; }
