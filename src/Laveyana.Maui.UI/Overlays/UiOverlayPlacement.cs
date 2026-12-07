@@ -26,6 +26,21 @@ internal static class UiOverlayPlacement
             Math.Clamp(y, top, bottom - height), width, height);
     }
 
+    internal static bool UseBottomSheet(Size viewport, UiOverlayOptions options) =>
+        options.Placement == UiOverlayPlacementMode.BottomSheet ||
+        options.Placement == UiOverlayPlacementMode.AdaptiveBottomSheet &&
+            viewport.Height > viewport.Width && viewport.Width < options.BottomSheetBreakpoint;
+
+    internal static Size BottomSheetAvailable(Size viewport, double topInset) =>
+        new(viewport.Width, viewport.Height - Math.Min(topInset, viewport.Height / 2));
+
+    internal static Rect PlaceBottomSheet(Size viewport, Size desired, double topInset)
+    {
+        var available = BottomSheetAvailable(viewport, topInset);
+        double height = Fit(desired.Height, available.Height);
+        return new(0, viewport.Height - height, available.Width, height);
+    }
+
     internal static Rect PlaceAtPoint(Size viewport, Size desired, Point point)
     {
         var available = Available(viewport);
