@@ -21,6 +21,28 @@ public sealed class UiOverlayHost
     private readonly HashSet<VisualElement> _anchorPath = [];
     private bool _changing, _placementSuspended, _placementQueued, _anchorPathsChanged, _disposed, _unloadPending, _faulted;
     private readonly List<Entry> _residual = [];
+    private double _modalBackdropOpacity = .26;
+
+    /// <summary>Opacity of the single dimming scrim beneath the first hosted modal.
+    /// Set on the window dispatcher; updates an existing scrim without reopening its session.</summary>
+    public double ModalBackdropOpacity
+    {
+        get => _modalBackdropOpacity;
+        set
+        {
+            VerifyAccess();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!double.IsFinite(value) || value < 0 || value > 1)
+                throw new ArgumentOutOfRangeException(nameof(value), "Opacity must be finite and between zero and one.");
+            if (_modalBackdropOpacity == value) return;
+            // At most one entry owns a dimming scrim. Nested blockers remain
+            // transparent, including when the configured opacity is zero.
+            foreach (var entry in _entries)
+                if (entry.DimsBackdrop && entry.Blocker is { } blocker)
+                    blocker.Color = Colors.Black.WithAlpha((float)value);
+            _modalBackdropOpacity = value;
+        }
+    }
 
     /// <summary>Gets the most recent overlay failure, including post-dismissal presentation errors.</summary>
     public UiError? LastError { get; private set; }
@@ -55,6 +77,9 @@ public sealed class UiOverlayHost
         ArgumentNullException.ThrowIfNull(content);
         options ??= new();
         if (content.Parent is not null) throw new ArgumentException("Overlay content already has a parent.", nameof(content));
+        if (options.AnchorPoint is { } point &&
+            (options.Anchor is not null || !double.IsFinite(point.X) || !double.IsFinite(point.Y)))
+            throw new ArgumentException("Use one anchor and supply a finite workspace-root point.", nameof(options));
         if (options.Anchor is { } anchor && !BelongsTo(anchor, _root, requireVisible: true))
             throw new ArgumentException("The anchor must be visible in this workspace.", nameof(options));
         if (options.InitialFocus is { } initial && !BelongsTo(initial, content))
@@ -72,7 +97,11 @@ public sealed class UiOverlayHost
             _entries.Add(entry);
             if (options.IsModal || options.DismissOnOutsideTap)
             {
-                var blocker = new BoxView { Color = options.IsModal && !modalOpen ? Colors.Black.WithAlpha(.26f) : Colors.Transparent };
+                entry.DimsBackdrop = options.IsModal && !modalOpen;
+                var blocker = new BoxView
+                {
+                    Color = entry.DimsBackdrop ? Colors.Black.WithAlpha((float)_modalBackdropOpacity) : Colors.Transparent
+                };
                 var tap = new TapGestureRecognizer();
                 tap.Tapped += (_, _) =>
                 {
@@ -332,7 +361,8 @@ public sealed class UiOverlayHost
         {
             if (_anchorPathsChanged) ObserveAnchorPaths();
             var viewport = new Size(_root.Width, _root.Height);
-            bool measured = viewport.Width > 0 && viewport.Height > 0;
+            bool measured = double.IsFinite(viewport.Width) && double.IsFinite(viewport.Height) &&
+                viewport.Width > 0 && viewport.Height > 0;
             var limit = measured ? UiOverlayPlacement.Available(viewport) : default;
             for (int i = 0; i < _entries.Count; i++)
             {
@@ -357,7 +387,9 @@ public sealed class UiOverlayHost
                 }
                 if (!measured) continue;
                 var desired = ((IView)entry.Content).Measure(limit.Width, limit.Height);
-                var bounds = UiOverlayPlacement.Place(viewport, desired, anchorBounds);
+                var bounds = entry.Options.AnchorPoint is { } point
+                    ? UiOverlayPlacement.PlaceAtPoint(viewport, desired, point)
+                    : UiOverlayPlacement.Place(viewport, desired, anchorBounds);
                 if (AbsoluteLayout.GetLayoutBounds(entry.Frame) != bounds) AbsoluteLayout.SetLayoutBounds(entry.Frame, bounds);
             }
         }
@@ -506,6 +538,7 @@ public sealed class UiOverlayHost
         internal VisualElement? PreviousFocus { get; } = previousFocus;
         internal Grid Frame { get; } = new() { IsClippedToBounds = true };
         internal BoxView? Blocker { get; set; }
+        internal bool DimsBackdrop { get; set; }
         internal bool Focused { get; set; }
     }
 }
