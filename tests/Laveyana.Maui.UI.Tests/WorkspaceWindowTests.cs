@@ -208,7 +208,7 @@ public sealed class WorkspaceWindowTests
         var page = new ContentPage { Content = shell };
         var window = new Window(page);
         var definition = new UiWorkspaceBuilder().View(Editor, _ => new Label())
-            .Fallback("main", profile => profile.Place(new(Editor)).CompactRailInset(80)).Build();
+            .Fallback("main", profile => profile.Place(new(Editor))).Build();
         var factory = new UiWorkspaceFactory(definition);
         int changes = 0, finished = 0;
         using var host = new UiNotificationHost(shell, new() { SplitNotificationFlow = true }, null, () => changes++);
@@ -222,6 +222,7 @@ public sealed class WorkspaceWindowTests
         Assert.That(workspace.UseNotifications(), Is.SameAs(host));
         Assert.Throws<InvalidOperationException>(() => other.AdoptNotifications(host));
         Assert.That(workspace.Resize(Viewport(800, 600)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions().ConfigureLayout(layout => layout.CompactRailInset(80))).Status, Is.EqualTo(UiResultStatus.Succeeded));
         Assert.That(shell.Children.OfType<ScrollView>().ToArray(), Is.EqualTo(surfaces));
         Assert.That(host.PinnedNotificationSeconds, Is.EqualTo(11));
         Assert.That(host.TransientNotificationSeconds, Is.EqualTo(12));
