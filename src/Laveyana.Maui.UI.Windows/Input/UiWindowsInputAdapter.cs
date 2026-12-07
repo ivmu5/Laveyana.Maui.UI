@@ -16,34 +16,51 @@ public sealed class UiWindowsInputAdapter : IDisposable
     private readonly NativeWindow _window;
     private readonly UIElement _root;
     private readonly UiInputPressTracker _presses;
+    private readonly UiWindowsMouseMessages? _mouseMessages;
     private bool _disposed;
 
-    private UiWindowsInputAdapter(NativeWindow window, UIElement root, UiInputRouter router)
+    /// <summary>True when the exclusive native message mouse compatibility route is installed.</summary>
+    public bool UsesNativeMouseMessages => _mouseMessages is not null;
+
+    private UiWindowsInputAdapter(NativeWindow window, UIElement root, UiInputRouter router, bool useNativeMouseMessages)
     {
         _window = window;
         _root = root;
         _presses = new(router);
+        if (useNativeMouseMessages)
+            _mouseMessages = UiWindowsMouseMessages.TryAttach(window, RouteMouseMessage);
         root.PreviewKeyDown += OnKeyDown;
         root.PreviewKeyUp += OnKeyUp;
         root.LosingFocus += OnLosingFocus;
-        root.AddHandler(UIElement.PointerPressedEvent, (PointerEventHandler)OnPointer, handledEventsToo: true);
-        root.AddHandler(UIElement.PointerReleasedEvent, (PointerEventHandler)OnPointer, handledEventsToo: true);
-        root.AddHandler(UIElement.PointerMovedEvent, (PointerEventHandler)OnPointer, handledEventsToo: true);
-        root.AddHandler(UIElement.PointerCanceledEvent, (PointerEventHandler)OnMouseInterrupted, handledEventsToo: true);
-        root.AddHandler(UIElement.PointerCaptureLostEvent, (PointerEventHandler)OnMouseInterrupted, handledEventsToo: true);
-        root.PointerExited += OnMouseInterrupted;
+        // One mouse backend per window. Raw release messages and WinUI pointer
+        // notifications can describe the same physical press.
+        if (_mouseMessages is null)
+        {
+            root.AddHandler(UIElement.PointerPressedEvent, (PointerEventHandler)OnPointer, handledEventsToo: true);
+            root.AddHandler(UIElement.PointerReleasedEvent, (PointerEventHandler)OnPointer, handledEventsToo: true);
+            root.AddHandler(UIElement.PointerMovedEvent, (PointerEventHandler)OnPointer, handledEventsToo: true);
+            root.AddHandler(UIElement.PointerCanceledEvent, (PointerEventHandler)OnMouseInterrupted, handledEventsToo: true);
+            root.AddHandler(UIElement.PointerCaptureLostEvent, (PointerEventHandler)OnMouseInterrupted, handledEventsToo: true);
+            root.PointerExited += OnMouseInterrupted;
+        }
         window.Activated += OnWindowActivated;
         window.Closed += OnWindowClosed;
     }
 
     /// <summary>Attaches on the window thread after MAUI initializes its native content.</summary>
-    public static UiWindowsInputAdapter Attach(MauiWindow window, UiInputRouter router)
+    public static UiWindowsInputAdapter Attach(MauiWindow window, UiInputRouter router) =>
+        Attach(window, router, useNativeMouseMessages: false);
+
+    /// <summary>Optionally uses exclusive HWND mouse-release/browser-command compatibility routing.
+    /// Keyboard gestures still use WinUI. Raw release-only messages do not support hold gestures.
+    /// If subclass installation fails, the normal WinUI pointer backend is used instead.</summary>
+    public static UiWindowsInputAdapter Attach(MauiWindow window, UiInputRouter router, bool useNativeMouseMessages)
     {
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(router);
         if (window.Handler?.PlatformView is not NativeWindow native || native.Content is not UIElement root)
             throw new InvalidOperationException("Wait until the MAUI window has a native WinUI content root.");
-        return new(native, root, router);
+        return new(native, root, router, useNativeMouseMessages);
     }
 
     /// <summary>Gets the last input dispatch error, when present.</summary>
@@ -88,6 +105,15 @@ public sealed class UiWindowsInputAdapter : IDisposable
         if (handled) args.Handled = true;
     }
 
+    private bool RouteMouseMessage(UiInputGesture gesture)
+    {
+        if (_disposed) return false;
+        // A release-only message has no reliable down timestamp. Use the same
+        // gesture policy, but never fabricate a hold or start a second backend.
+        if (!_presses.Press(gesture, UiInputSource.Mouse)) return false;
+        return _presses.Release(gesture);
+    }
+
     private void OnMouseInterrupted(object sender, PointerRoutedEventArgs args)
     {
         if (args.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
@@ -115,11 +141,15 @@ public sealed class UiWindowsInputAdapter : IDisposable
         _root.PreviewKeyDown -= OnKeyDown;
         _root.PreviewKeyUp -= OnKeyUp;
         _root.LosingFocus -= OnLosingFocus;
-        _root.RemoveHandler(UIElement.PointerPressedEvent, (PointerEventHandler)OnPointer);
-        _root.RemoveHandler(UIElement.PointerReleasedEvent, (PointerEventHandler)OnPointer);
-        _root.RemoveHandler(UIElement.PointerMovedEvent, (PointerEventHandler)OnPointer);
-        _root.RemoveHandler(UIElement.PointerCanceledEvent, (PointerEventHandler)OnMouseInterrupted);
-        _root.RemoveHandler(UIElement.PointerCaptureLostEvent, (PointerEventHandler)OnMouseInterrupted);
-        _root.PointerExited -= OnMouseInterrupted;
+        if (_mouseMessages is { } messages) messages.Dispose();
+        else
+        {
+            _root.RemoveHandler(UIElement.PointerPressedEvent, (PointerEventHandler)OnPointer);
+            _root.RemoveHandler(UIElement.PointerReleasedEvent, (PointerEventHandler)OnPointer);
+            _root.RemoveHandler(UIElement.PointerMovedEvent, (PointerEventHandler)OnPointer);
+            _root.RemoveHandler(UIElement.PointerCanceledEvent, (PointerEventHandler)OnMouseInterrupted);
+            _root.RemoveHandler(UIElement.PointerCaptureLostEvent, (PointerEventHandler)OnMouseInterrupted);
+            _root.PointerExited -= OnMouseInterrupted;
+        }
     }
 }
