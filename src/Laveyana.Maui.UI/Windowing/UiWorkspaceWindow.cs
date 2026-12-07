@@ -55,14 +55,13 @@ public sealed class UiWorkspaceFactory
     /// scope before workspace shutdown. Validation errors leave the supplied scope
     /// untouched; failures after ownership transfer initiate workspace cleanup.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">The window scope already belongs to a workspace, or the call is off the window dispatcher.</exception>
     public UiWorkspaceWindow AttachOwned(Window window, UiScope windowScope, IUiDispatcher? owner = null)
     {
         ArgumentNullException.ThrowIfNull(windowScope);
         if (windowScope.Kind != UiScopeKind.Window)
             throw new ArgumentException("An existing window scope is required.", nameof(windowScope));
         var (page, dispatcher) = ValidateWindow(window, owner);
-        // Reject closing/closed scopes, including scopes with a closing ancestor.
-        _ = windowScope.Services;
         return AttachCore(window, page, dispatcher, windowScope, closeOnDestroying: false);
     }
 
@@ -74,6 +73,7 @@ public sealed class UiWorkspaceFactory
     /// no native Destroying handler is registered. Dispose before removing the host or
     /// releasing its window scope. The surrounding page and shell remain application-owned.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">The window scope already belongs to a workspace, or the call is off the window dispatcher.</exception>
     public UiWorkspaceWindow AttachOwnedIn(Window window, UiScope windowScope, ContentView host, IUiDispatcher? owner = null)
     {
         ArgumentNullException.ThrowIfNull(window);
@@ -89,7 +89,6 @@ public sealed class UiWorkspaceFactory
         while (ancestor is not null && !ReferenceEquals(ancestor, page)) ancestor = ancestor.Parent;
         if (ancestor is null)
             throw new ArgumentException("The host must belong to the supplied window's page.", nameof(host));
-        _ = windowScope.Services;
         return AttachCore(window, page, owner, windowScope, closeOnDestroying: false, embeddedHost: host);
     }
 
@@ -105,14 +104,20 @@ public sealed class UiWorkspaceFactory
 
     private UiWorkspaceWindow AttachCore(Window window, ContentPage page, IUiDispatcher owner, UiScope scope, bool closeOnDestroying, ContentView? embeddedHost = null)
     {
-        var host = new UiWorkspaceWindow(_definition, window, page, owner, scope, closeOnDestroying, embeddedHost);
-        try { host.Attach(); }
+        scope.ClaimWorkspaceOwnership();
+        UiWorkspaceWindow? host = null;
+        try
+        {
+            host = new UiWorkspaceWindow(_definition, window, page, owner, scope, closeOnDestroying, embeddedHost);
+            host.Attach();
+            return host;
+        }
         catch
         {
-            host.CloseFromWindow();
+            if (host is null) scope.RequestStop();
+            else host.CloseFromWindow();
             throw;
         }
-        return host;
     }
 }
 

@@ -15,6 +15,7 @@ public sealed class UiScope : IAsyncDisposable
     private IServiceScopeFactory? _factory;
     private AsyncServiceScope? _services;
     private Task? _shutdown;
+    private bool _workspaceOwned;
 
     private UiScope(UiScopeKind kind, IServiceScopeFactory factory, UiScope? parent)
     {
@@ -48,6 +49,16 @@ public sealed class UiScope : IAsyncDisposable
 
     internal static UiScope CreateApplication(IServiceScopeFactory factory) =>
         new UiScope(UiScopeKind.Application, factory, null).Initialize(factory);
+
+    internal void ClaimWorkspaceOwnership()
+    {
+        lock (_treeGate)
+        {
+            EnsureActive();
+            if (_workspaceOwned) throw new InvalidOperationException("The window scope already belongs to a workspace.");
+            _workspaceOwned = true;
+        }
+    }
 
     /// <summary>Creates a child scope with its own scoped service instances.</summary>
     /// <param name="kind">A session under an application, a window under an application or session, or a page under a window.</param>
