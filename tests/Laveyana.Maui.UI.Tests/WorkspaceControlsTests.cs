@@ -246,6 +246,64 @@ public sealed class WorkspaceControlsTests
     }
 
     [Test]
+    [NonParallelizable]
+    public void FailedApplicationThemeSetupReleasesTheSystemSubscription()
+    {
+        var previous = Application.Current;
+        using var theme = new UiThemeManager(new() { Mode = UiThemeMode.System });
+        try
+        {
+            var application = new Application { UserAppTheme = AppTheme.Dark };
+            Assert.Throws<ArgumentOutOfRangeException>(() => theme.Attach(application, theme.Settings with { TextScale = double.NaN }));
+            int changes = 0;
+            theme.ThemeChanged += (_, _) => changes++;
+            application.UserAppTheme = AppTheme.Light;
+            Assert.That(changes, Is.Zero);
+
+            theme.Attach(application);
+            Assert.That(changes, Is.EqualTo(1));
+            application.UserAppTheme = AppTheme.Dark;
+            Assert.That(changes, Is.EqualTo(2));
+        }
+        finally { Application.Current = previous; }
+    }
+
+    [Test]
+    public void RepeatedThemeResourceKeysRetainTheirNamesWithoutAllocating()
+    {
+        const UiColorRole color = UiColorRole.Text;
+        const UiTextRole text = UiTextRole.Body;
+        const int iterations = 100_000;
+        Assert.That(UiThemeManager.ColorKey(color), Is.EqualTo("Laveyana.Maui.UI.Color.Text"));
+        Assert.That(UiThemeManager.BrushKey(color), Is.EqualTo("Laveyana.Maui.UI.Brush.Text"));
+        Assert.That(UiThemeManager.FontSizeKey(text), Is.EqualTo("Laveyana.Maui.UI.Font.Size.Body"));
+        Assert.That(UiThemeManager.ColorKey((UiColorRole)int.MaxValue), Is.EqualTo("Laveyana.Maui.UI.Color.2147483647"));
+
+        static long Measure(Func<string> colorKey, Func<string> brushKey, Func<string> fontKey)
+        {
+            GC.KeepAlive(colorKey());
+            GC.KeepAlive(brushKey());
+            GC.KeepAlive(fontKey());
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterations; i++)
+            {
+                GC.KeepAlive(colorKey());
+                GC.KeepAlive(brushKey());
+                GC.KeepAlive(fontKey());
+            }
+            return GC.GetAllocatedBytesForCurrentThread() - start;
+        }
+
+        long previous = Measure(() => $"{UiThemeManager.ResourcePrefix}.Color.{color}",
+            () => $"{UiThemeManager.ResourcePrefix}.Brush.{color}",
+            () => $"{UiThemeManager.ResourcePrefix}.Font.Size.{text}");
+        long current = Measure(() => UiThemeManager.ColorKey(color),
+            () => UiThemeManager.BrushKey(color), () => UiThemeManager.FontSizeKey(text));
+        TestContext.WriteLine($"Theme key allocations, previous {previous:N0} B, current {current:N0} B for {iterations:N0} sets.");
+        Assert.That(current, Is.Zero);
+    }
+
+    [Test]
     public void AFailedTabFactoryPreservesTheCurrentTabAndCanBeRetried()
     {
         var first = new Label { Text = "Library" };

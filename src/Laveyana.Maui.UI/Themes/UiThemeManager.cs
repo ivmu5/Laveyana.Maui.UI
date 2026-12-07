@@ -11,12 +11,18 @@ public sealed class UiThemeManager : IDisposable
     public const string FontFamilyKey = ResourcePrefix + ".Font.Family";
     private static readonly UiColorRole[] ColorRoles = Enum.GetValues<UiColorRole>();
     private static readonly UiTextRole[] TextRoles = Enum.GetValues<UiTextRole>();
+    private static readonly Dictionary<UiColorRole, string> ColorKeys =
+        ColorRoles.ToDictionary(role => role, role => $"{ResourcePrefix}.Color.{role}");
+    private static readonly Dictionary<UiColorRole, string> BrushKeys =
+        ColorRoles.ToDictionary(role => role, role => $"{ResourcePrefix}.Brush.{role}");
+    private static readonly Dictionary<UiTextRole, string> FontSizeKeys =
+        TextRoles.ToDictionary(role => role, role => $"{ResourcePrefix}.Font.Size.{role}");
     private Application? _application;
     private ResourceDictionary? _scopeParent, _scopeResources;
-    private UiThemeSettings _settings = new();
+    private UiThemeSettings _settings;
 
     /// <summary>Последняя рассчитанная палитра.</summary>
-    public UiTheme Current { get; private set; } = UiTheme.Create(new());
+    public UiTheme Current { get; private set; }
     /// <summary>Управляет динамическими ресурсами цветов приложения.</summary>
     public UiThemeManager(UiThemeSettings? initial = null)
     {
@@ -29,19 +35,30 @@ public sealed class UiThemeManager : IDisposable
     public event EventHandler? ThemeChanged;
 
     /// <summary>Возвращает ключ цветового ресурса.</summary>
-    public static string ColorKey(UiColorRole role) => $"{ResourcePrefix}.Color.{role}";
+    public static string ColorKey(UiColorRole role) => ColorKeys.TryGetValue(role, out var key)
+        ? key : $"{ResourcePrefix}.Color.{role}";
     /// <summary>Возвращает ключ кисти соответствующего цвета.</summary>
-    public static string BrushKey(UiColorRole role) => $"{ResourcePrefix}.Brush.{role}";
+    public static string BrushKey(UiColorRole role) => BrushKeys.TryGetValue(role, out var key)
+        ? key : $"{ResourcePrefix}.Brush.{role}";
     /// <summary>Gets the size resource key for a text role.</summary>
-    public static string FontSizeKey(UiTextRole role) => $"{ResourcePrefix}.Font.Size.{role}";
+    public static string FontSizeKey(UiTextRole role) => FontSizeKeys.TryGetValue(role, out var key)
+        ? key : $"{ResourcePrefix}.Font.Size.{role}";
 
     /// <summary>Вызывать после создания Application; повторный вызов безопасен.</summary>
     public void Attach(Application application, UiThemeSettings? settings = null)
     {
         ArgumentNullException.ThrowIfNull(application);
         Detach();
-        Watch(application);
-        Apply(settings ?? _settings);
+        try
+        {
+            Watch(application);
+            Apply(settings ?? _settings);
+        }
+        catch
+        {
+            Detach();
+            throw;
+        }
     }
 
     /// <summary>Applies an independent theme to the descendants of a view on its UI thread.</summary>
