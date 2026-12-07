@@ -885,6 +885,8 @@ dotnet build examples/Laveyana.Maui.UI.Showcase/Laveyana.Maui.UI.Showcase.csproj
 
 Лицензия проекта — [MIT](LICENSE). Все руководства и отчёты доступны в [русской документации](docs/ru/README.md).
 
+Регрессионные проверки и замеры маршрутизации собраны в [аудите 1.26.12.2](docs/ru/history/v1.26.12.2-audit.md).
+
 <details>
 <summary>Зависимости и уведомления при распространении</summary>
 

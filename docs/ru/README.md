@@ -54,4 +54,5 @@
 
 - [Исходный срез V1](history/v1-baseline.md)
 - [Результаты и измерения аудита V1](history/v1-audit.md)
+- [Аудит и измерения 1.26.12.2](history/v1.26.12.2-audit.md)
 - [Ранние проверки сборки и публикации](history/verification.md)

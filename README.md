@@ -885,6 +885,8 @@ Issues and pull requests are welcome. Include the platform, SDK and package vers
 
 Project license: [MIT](LICENSE). Browse all guides and historical notes in the [English documentation](docs/en/README.md).
 
+Review the regression checks and routing measurements in the [1.26.12.2 audit](docs/en/history/v1.26.12.2-audit.md).
+
 <details>
 <summary>Dependencies and redistribution notices</summary>
 
