@@ -39,3 +39,8 @@ even when their difference overflows. Native keyboard layout, IME,
 accessibility and slider interaction on Windows/Android are still device
 acceptance tasks; portable tests cover the managed contracts, not actual
 platform input events.
+
+When constructing `UiNumberInput`, the entry, slider and reset button receive
+accessible names using the supplied title and unit. Range and reset wording
+uses Russian for a Russian `CurrentUICulture` and English otherwise. The app
+supplies its localized title and unit. Numeric formatting uses `CurrentCulture`.

@@ -57,6 +57,7 @@ public sealed class UiNumberInput : Grid
     public event EventHandler<double>? ValueChanged;
 
     /// <summary>Числовое поле с возможностью редактирования и опциональным слайдером.</summary>
+    /// <remarks>Built-in accessibility descriptions use Russian or English according to the current UI culture.</remarks>
     public UiNumberInput(string title, string unit, UiNumberRange range, bool showSlider = true)
     {
         range.Validate();
@@ -79,7 +80,11 @@ public sealed class UiNumberInput : Grid
         };
         _entry.SetDynamicResource(Entry.TextColorProperty, UiThemeManager.ColorKey(UiColorRole.Text));
         _entry.SetDynamicResource(Entry.BackgroundColorProperty, UiThemeManager.ColorKey(UiColorRole.Overlay));
-        SemanticProperties.SetDescription(_entry, $"{title}, {unit}. От {range.Minimum} до {range.Maximum}");
+        bool russian = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru";
+        string accessibleName = string.IsNullOrWhiteSpace(unit) ? title : $"{title}, {unit}";
+        SemanticProperties.SetDescription(_entry, russian
+            ? $"{accessibleName}. От {range.Minimum} до {range.Maximum}"
+            : $"{accessibleName}. From {range.Minimum} to {range.Maximum}");
         Grid.SetColumn((BindableObject)_entry, showSlider ? 1 : 0);
         Children.Add(_entry);
         var suffix = new Label { Text = unit, VerticalOptions = LayoutOptions.Center, FontSize = 12 };
@@ -103,6 +108,7 @@ public sealed class UiNumberInput : Grid
             _slider.SetDynamicResource(Slider.MinimumTrackColorProperty, UiThemeManager.ColorKey(UiColorRole.Accent));
             _slider.SetDynamicResource(Slider.MaximumTrackColorProperty, UiThemeManager.ColorKey(UiColorRole.Border));
             _slider.SetDynamicResource(Slider.ThumbColorProperty, UiThemeManager.ColorKey(UiColorRole.Accent));
+            SemanticProperties.SetDescription(_slider, accessibleName);
             _slider.ValueChanged += (_, args) =>
             {
                 if (_updating || !IsEnabled) return;
@@ -116,7 +122,7 @@ public sealed class UiNumberInput : Grid
             var reset = new Button { Text = "↺", WidthRequest = 36, HeightRequest = 36, Padding = 0 };
             reset.SetDynamicResource(VisualElement.BackgroundColorProperty, UiThemeManager.ColorKey(UiColorRole.Button));
             reset.Clicked += (_, _) => Reset();
-            SemanticProperties.SetDescription(reset, $"Сбросить: {title}");
+            SemanticProperties.SetDescription(reset, russian ? $"Сбросить: {title}" : $"Reset {title}");
             Grid.SetColumn((BindableObject)reset, 3);
             Children.Add(reset);
         }
