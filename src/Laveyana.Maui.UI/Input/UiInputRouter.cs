@@ -136,6 +136,14 @@ public sealed class UiInputRouter
         }
     }
 
+    internal bool OwnsManagedScope(UiNavigationScope scope) =>
+        Volatile.Read(ref _service)?.OwnsScope(scope) == true;
+
+    internal ValueTask<UiInputOutcome> RouteOverlayBackAsync(UiNavigationScope scope, CancellationToken token) =>
+        Volatile.Read(ref _service) is { } service
+            ? service.RouteOverlayBackAsync(scope, token)
+            : ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
+
     internal void DetachService(UiNavigationService service)
     {
         lock (_gate)
