@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>1.26.12.4</LaveyanaVersion>
+    <LaveyanaVersion>1.26.12.6</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation;navigation;observable;workspace</PackageTags>
-    <PackageReleaseNotes>Add opt-in exclusive Windows native mouse compatibility routing, fixed workspace-root point anchors for overlays, and live modal backdrop opacity. Preserve existing overloads and defaults. Includes regression tests and bilingual migration documentation; physical input and modal hit testing remain device acceptance checks.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add adaptive bottom sheets, navigation-owned modal Back, captured-pointer gesture overlays, independent visual-only exit transitions and exact departure-confirmation dismissal during pending navigation. Existing defaults and signatures are preserved. Includes regression tests and bilingual migration documentation. Native capture, focus, safe areas and hit testing remain device acceptance checks.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
