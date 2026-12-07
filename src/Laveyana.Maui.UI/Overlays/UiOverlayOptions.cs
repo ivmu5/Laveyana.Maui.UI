@@ -37,6 +37,12 @@ public sealed class UiOverlayOptions
     /// <summary>Blocks interaction with the workspace while the overlay is open.</summary>
     public bool IsModal { get; init; }
 
+    /// <summary>Shows an exclusive, full-viewport gesture overlay without disabling or refocusing
+    /// the element that owns an already-started native pointer capture. The caller owns capture,
+    /// pointer routing and release/cancel. Not a keyboard/accessibility modal; cannot be combined
+    /// with IsModal, anchors, alternate placement, initial focus or navigation-owned Back.</summary>
+    public VisualElement? PointerCaptureOwner { get; init; }
+
     /// <summary>Allows Back and Escape to dismiss the overlay.</summary>
     public bool DismissOnBack { get; init; } = true;
 
