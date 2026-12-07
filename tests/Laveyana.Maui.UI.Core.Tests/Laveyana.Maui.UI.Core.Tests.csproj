@@ -19,5 +19,6 @@
     <Compile Include="../../src/Laveyana.Maui.UI/Navigation/Runtime/**/*.cs" LinkBase="Navigation" />
     <Compile Include="../../src/Laveyana.Maui.UI/Input/UiInputRouter.cs" LinkBase="Input" />
     <Compile Include="../../src/Laveyana.Maui.UI/Input/UiInputPressTracker.cs" LinkBase="Input" />
+    <Compile Include="../../src/Laveyana.Maui.UI.Windows/Input/UiWindowsMouseMessageDecoder.cs" LinkBase="Input" />
   </ItemGroup>
 </Project>
