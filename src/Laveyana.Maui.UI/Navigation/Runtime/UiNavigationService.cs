@@ -227,6 +227,29 @@ public sealed class UiNavigationService : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
+    // A modal presenter can own a scope transition, but must never re-submit
+    // a command from inside router preflight or let an exhausted scope fall through.
+    internal bool OwnsScope(UiNavigationScope scope)
+    {
+        lock (_gate)
+            return !_closing && (ReferenceEquals(scope, Root) ||
+                _nodes.Values.Any(node => ReferenceEquals(node.Scope, scope)));
+    }
+
+    internal async ValueTask<UiInputOutcome> RouteOverlayBackAsync(UiNavigationScope scope, CancellationToken token)
+    {
+        if (!IsExecuting || IsCommandStopping || !OwnsScope(scope) || scope.IsClosing ||
+            !ReferenceEquals(ActivePath.FirstOrDefault()?.Scope ?? Root, scope))
+            return new(UiInputStatus.Cancelled);
+        if (!await IsPathCurrentAsync(token).ConfigureAwait(false))
+            return new(UiInputStatus.Cancelled);
+        var outcome = await scope.ExecuteRoutedAsync(UiInputAction.Back, token).ConfigureAwait(false);
+        var result = UiInputRouter.FromNavigation(outcome);
+        return result.Status == UiInputStatus.NotHandled
+            ? new(UiInputStatus.Cancelled) { Navigation = new UiNavigationOutcome(UiNavigationStatus.Rejected, scope.Snapshot) }
+            : result;
+    }
+
     private async Task<UiNavigationOutcome> ExecuteScopeCoreAsync(UiNavigationScope scope, UiInputRequest input,
         Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token)
     {
