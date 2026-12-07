@@ -48,3 +48,13 @@ This version incorporates the six code fixes from the [ten-pass audit of 1.26.12
 ## Native input and overlay options in 1.26.12.4
 
 Update all applicable packages together after verifying NuGet availability. Existing calls keep their defaults. Windows consumers may opt into `UiWindowsInputAdapter.Attach(window, router, useNativeMouseMessages: true)`; inspect `UsesNativeMouseMessages` for fallback. Context menus may specify `UiOverlayOptions.AnchorPoint` in workspace-root DIP coordinates, instead of an element anchor. Set `UiOverlayHost.ModalBackdropOpacity` on the owner dispatcher to update the shared dimming scrim. See [input and rendering](../workspace/v1-input-rendering.md) for native limitations and acceptance checks.
+
+
+## Adaptive and captured-pointer overlays in 1.26.12.6
+
+Update all applicable packages together after checking NuGet availability. Existing overlays retain their placement and input behavior. Opt into `UiOverlayPlacementMode.AdaptiveBottomSheet` for responsive sheets, or use `BackNavigationScope` to delegate modal Back to the exact active scope. For an already-started native gesture, `PointerCaptureOwner` selects the exclusive visual-only overlay with routed input blocking; the caller owns native capture and must forward movement, release and cancellation. This last mode is not a keyboard/accessibility modal. See [input and rendering](../workspace/v1-input-rendering.md) for mutually exclusive options and required native acceptance checks.
+
+
+## Exit transitions and pending departure confirmations in 1.26.12.6
+
+The unified candidate also includes independent visual-only exit transitions and exact pending-guard dismissal. Exit fades are opt-in through `ExitFadeSeconds` and an existing owner-thread clock configured with `ConfigureExitFrames`. Logical dismissal remains synchronous; do not retain the live editor for animation. For a cancellable confirmation awaited from a managed departure guard, `DismissWhileNavigationPending` allows user Back/Cancel to close the exact confirmation without submitting another history command. Interpret Back as refusal. No general reentrant navigation is enabled. Both features default off. See [input and rendering](../workspace/v1-input-rendering.md) for lifecycle and native acceptance constraints. This candidate includes the adaptive and captured-pointer changes prepared for 1.26.12.5; consumers need not install the intermediate version first.
