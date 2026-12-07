@@ -23,7 +23,7 @@ public sealed class UiOverlayHost
     private readonly List<Entry> _residual = [];
     private double _modalBackdropOpacity = .26;
 
-    /// <summary>Opacity of the single dimming scrim beneath the first hosted modal.
+    /// <summary>Opacity of the single dimming scrim beneath the first hosted modal or exclusive gesture overlay.
     /// Set on the window dispatcher; updates an existing scrim without reopening its session.</summary>
     public double ModalBackdropOpacity
     {
@@ -62,6 +62,7 @@ public sealed class UiOverlayHost
         _overlayInput = router.Register(UiInputLayer.Overlay, (input, token) => Route(input, modal: false, token));
         _root.SizeChanged += OnGeometryChanged;
         _root.Unloaded += OnUnloaded;
+        OverlayLayer.PropertyChanged += OnOverlayLayerChanged;
     }
 
     internal UiInputRouter Router { get; }
@@ -85,6 +86,15 @@ public sealed class UiOverlayHost
             (!options.IsModal || !options.DismissOnBack || options.DismissOnOutsideTap ||
                 !Router.OwnsManagedScope(backScope)))
             throw new ArgumentException("A navigation-owned Back requires a modal and a scope of this window.", nameof(options));
+        if (Top?.Options.PointerCaptureOwner is not null)
+            throw new InvalidOperationException("Close the captured-pointer overlay before opening another overlay.");
+        if (options.PointerCaptureOwner is { } capture &&
+            (_entries.Count != 0 || !OverlayLayer.IsEnabled || _inWorkspaceModal(capture) ||
+                options.IsModal || options.Anchor is not null || options.AnchorPoint is not null ||
+                options.Placement != UiOverlayPlacementMode.Default || options.InitialFocus is not null ||
+                options.BackNavigationScope is not null || !options.DismissOnBack ||
+                !IsCaptureOwnerAvailable(capture)))
+            throw new ArgumentException("Captured-pointer overlays require an exclusive, enabled workspace owner and default non-modal placement.", nameof(options));
         if (options.AnchorPoint is { } point &&
             (options.Anchor is not null || !double.IsFinite(point.X) || !double.IsFinite(point.Y)))
             throw new ArgumentException("Use one anchor and supply a finite workspace-root point.", nameof(options));
@@ -93,7 +103,8 @@ public sealed class UiOverlayHost
         if (options.InitialFocus is { } initial && !BelongsTo(initial, content))
             throw new ArgumentException("The focus target must belong to the overlay content.", nameof(options));
 
-        var previousFocus = Find(_root, static view => view.IsFocused) ?? options.Anchor;
+        bool captured = options.PointerCaptureOwner is not null;
+        var previousFocus = captured ? null : Find(_root, static view => view.IsFocused) ?? options.Anchor;
         bool modalOpen = _entries.Count > 0 && _entries[^1].Plane == ModalLayer;
         var plane = modalOpen || options.IsModal || options.Anchor is { } anchored && _inWorkspaceModal(anchored)
             ? ModalLayer : OverlayLayer;
@@ -103,9 +114,11 @@ public sealed class UiOverlayHost
         try
         {
             _entries.Add(entry);
-            if (options.IsModal || options.DismissOnOutsideTap)
+            if (options.PointerCaptureOwner is { } captureOwner)
+                captureOwner.Unloaded += OnCaptureOwnerUnloaded;
+            if (options.IsModal || options.DismissOnOutsideTap || captured)
             {
-                entry.DimsBackdrop = options.IsModal && !modalOpen;
+                entry.DimsBackdrop = captured || options.IsModal && !modalOpen;
                 var blocker = new BoxView
                 {
                     Color = entry.DimsBackdrop ? Colors.Black.WithAlpha((float)_modalBackdropOpacity) : Colors.Transparent
@@ -198,6 +211,7 @@ public sealed class UiOverlayHost
         var failures = new List<Exception>();
         Attempt(failures, () => _root.SizeChanged -= OnGeometryChanged);
         Attempt(failures, () => _root.Unloaded -= OnUnloaded);
+        Attempt(failures, () => OverlayLayer.PropertyChanged -= OnOverlayLayerChanged);
         Attempt(failures, _modalInput.Dispose);
         Attempt(failures, _overlayInput.Dispose);
         // Retry only entries left physically attached by an earlier failed close.
@@ -226,8 +240,9 @@ public sealed class UiOverlayHost
         if (_changing) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
         if (_faulted) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Failed,
             LastError ?? new("overlay.faulted", "The overlay host requires recreation.")));
-        if (Top is not { } top || (top.Plane == ModalLayer) != modal ||
-            !modal && !OverlayLayer.IsEnabled) return ValueTask.FromResult(default(UiInputOutcome));
+        if (Top is not { } top ||
+            (top.Plane == ModalLayer || top.Options.PointerCaptureOwner is not null) != modal ||
+            top.Plane == OverlayLayer && !OverlayLayer.IsEnabled) return ValueTask.FromResult(default(UiInputOutcome));
         if (input.Action is not (UiInputAction.Back or UiInputAction.Cancel))
             return ValueTask.FromResult(modal ? new UiInputOutcome(UiInputStatus.Cancelled) : default);
         if (!top.Options.DismissOnBack) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
@@ -295,6 +310,8 @@ public sealed class UiOverlayHost
 
     private void DetachEntry(Entry entry, List<Exception> failures)
     {
+        if (entry.Options.PointerCaptureOwner is { } captureOwner)
+            Attempt(failures, () => captureOwner.Unloaded -= OnCaptureOwnerUnloaded);
         // Disable interaction first; a failed native removal must not leave a clickable ghost.
         Attempt(failures, () => entry.Frame.InputTransparent = true);
         Attempt(failures, () => entry.Frame.IsEnabled = false);
@@ -336,7 +353,10 @@ public sealed class UiOverlayHost
         {
             bool active = ReferenceEquals(entry, top);
             Attempt(failures, () => entry.Frame.IsEnabled = active);
-            Attempt(failures, () => entry.Frame.InputTransparent = !active);
+            // The held-pointer surface is visual-only. New gestures hit its
+            // full-window blocker, while the existing native capture remains
+            // on the initiating control.
+            Attempt(failures, () => entry.Frame.InputTransparent = !active || entry.Options.PointerCaptureOwner is not null);
             if (entry.Blocker is { } blocker) Attempt(failures, () => blocker.InputTransparent = !active);
         }
         Attempt(failures, () => _setModal(top?.Plane == ModalLayer));
@@ -359,6 +379,8 @@ public sealed class UiOverlayHost
             _unloadPending = false;
             CloseFrom(0, UiOverlayCloseReason.WindowClosed, restoreFocus: false);
         }
+        else if (!_changing && Top is { Options.PointerCaptureOwner: not null, CaptureOwnerLost: true })
+            CloseFrom(_entries.Count - 1, UiOverlayCloseReason.AnchorUnavailable, restoreFocus: false);
     }
 
     private void RefreshPlacement()
@@ -378,6 +400,21 @@ public sealed class UiOverlayHost
             {
                 current = i;
                 var entry = _entries[i];
+                if (entry.Options.PointerCaptureOwner is { } captureOwner)
+                {
+                    if (entry.CaptureOwnerLost || !OverlayLayer.IsEnabled || !IsCaptureOwnerAvailable(captureOwner))
+                    {
+                        CloseFrom(i, UiOverlayCloseReason.AnchorUnavailable, restoreFocus: false);
+                        break;
+                    }
+                    if (measured)
+                    {
+                        var full = new Rect(0, 0, viewport.Width, viewport.Height);
+                        if (AbsoluteLayout.GetLayoutBounds(entry.Frame) != full)
+                            AbsoluteLayout.SetLayoutBounds(entry.Frame, full);
+                    }
+                    continue;
+                }
                 bool sheet = measured && UiOverlayPlacement.UseBottomSheet(viewport, entry.Options);
                 Rect? anchorBounds = null;
                 if (entry.Options.Anchor is { } anchor)
@@ -431,7 +468,8 @@ public sealed class UiOverlayHost
         var needed = new HashSet<VisualElement>();
         foreach (var entry in _entries)
         {
-            for (Element? element = entry.Options.Anchor; element is not null && !ReferenceEquals(element, _root); element = element.Parent)
+            for (Element? element = entry.Options.Anchor ?? entry.Options.PointerCaptureOwner;
+                element is not null && !ReferenceEquals(element, _root); element = element.Parent)
                 if (element is VisualElement view) needed.Add(view);
         }
         foreach (var element in _anchorPath)
@@ -485,6 +523,32 @@ public sealed class UiOverlayHost
         CloseFrom(0, UiOverlayCloseReason.WindowClosed, restoreFocus: false);
     }
 
+    private void OnOverlayLayerChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(VisualElement.IsEnabled) &&
+            Top?.Options.PointerCaptureOwner is not null && !OverlayLayer.IsEnabled)
+            QueuePlacement();
+    }
+
+    private void OnCaptureOwnerUnloaded(object? sender, EventArgs args)
+    {
+        if (Top is not { } entry || !ReferenceEquals(entry.Options.PointerCaptureOwner, sender)) return;
+        entry.CaptureOwnerLost = true;
+        QueuePlacement();
+    }
+
+    private bool IsCaptureOwnerAvailable(VisualElement owner)
+    {
+        if (ReferenceEquals(owner, _root) || owner.InputTransparent ||
+            !BelongsTo(owner, _root, requireVisible: true)) return false;
+        for (Element? element = owner; element is not null; element = element.Parent)
+        {
+            if (element is VisualElement { IsEnabled: false }) return false;
+            if (ReferenceEquals(element, _root)) return true;
+        }
+        return false;
+    }
+
     private void OnAnchorParentChanged(object? sender, EventArgs args)
     {
         _anchorPathsChanged = true;
@@ -495,7 +559,8 @@ public sealed class UiOverlayHost
     {
         if (args.PropertyName is nameof(VisualElement.Width) or nameof(VisualElement.Height) or nameof(VisualElement.X) or
             nameof(VisualElement.Y) or nameof(VisualElement.TranslationX) or nameof(VisualElement.TranslationY) or
-            nameof(VisualElement.IsVisible) || args.PropertyName == nameof(VisualElement.Opacity) && sender is VisualElement { Opacity: <= 0 })
+            nameof(VisualElement.IsVisible) or nameof(VisualElement.IsEnabled) or nameof(VisualElement.InputTransparent) ||
+            args.PropertyName == nameof(VisualElement.Opacity) && sender is VisualElement { Opacity: <= 0 })
             QueuePlacement();
     }
 
@@ -507,6 +572,7 @@ public sealed class UiOverlayHost
     private void FocusEntry(Entry entry)
     {
         entry.Focused = true;
+        if (entry.Options.PointerCaptureOwner is not null) return;
         var target = entry.Options.InitialFocus ?? Find(entry.Content, static view =>
             view.IsEnabled && view.IsVisible && view is Button or InputView or Picker or CheckBox or RadioButton);
         if (!TryFocus(target)) entry.Focused = false;
@@ -554,6 +620,7 @@ public sealed class UiOverlayHost
         internal Grid Frame { get; } = new() { IsClippedToBounds = true };
         internal BoxView? Blocker { get; set; }
         internal bool DimsBackdrop { get; set; }
+        internal bool CaptureOwnerLost { get; set; }
         internal bool Focused { get; set; }
     }
 }
