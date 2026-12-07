@@ -8,7 +8,7 @@ namespace Laveyana.Maui.UI.Windows.Input;
 /// <summary>Optional top-level HWND release-only mouse navigation source.</summary>
 internal sealed class UiWindowsMouseMessages : IDisposable
 {
-    private const uint XButtonUp = 0x020C, NonClientXButtonUp = 0x00AC, AppCommand = 0x0319, NcDestroy = 0x0082;
+    private const uint NcDestroy = 0x0082;
     private const nuint SubclassId = 1;
     // The delegate must remain alive even if explicit removal fails. The
     // dictionary only retains a disabled hook until WM_NCDESTROY in that case.
@@ -56,7 +56,7 @@ internal sealed class UiWindowsMouseMessages : IDisposable
                 RemoveWindowSubclass(handle, Callback, SubclassId);
                 Hooks.TryRemove(handle, out _);
             }
-            else if (hook._route is { } route && Decode(message, wParam, lParam) is { } gesture)
+            else if (hook._route is { } route && UiWindowsMouseMessageDecoder.Decode(message, wParam, lParam) is { } gesture)
             {
                 // A handled XBUTTONUP must not reach DefWindowProc, which may
                 // synthesize WM_APPCOMMAND for that same release.
@@ -68,22 +68,6 @@ internal sealed class UiWindowsMouseMessages : IDisposable
             }
         }
         return DefSubclassProc(handle, message, wParam, lParam);
-    }
-
-    internal static UiInputGesture? Decode(uint message, nuint wParam, nint lParam)
-    {
-        int command = message switch
-        {
-            XButtonUp or NonClientXButtonUp => (int)((wParam >> 16) & 0xffff),
-            AppCommand => (int)(((nuint)lParam >> 16) & 0x0fff),
-            _ => 0
-        };
-        return command switch
-        {
-            1 => UiInputGesture.MouseBack,
-            2 => UiInputGesture.MouseForward,
-            _ => null
-        };
     }
 
     public void Dispose()
