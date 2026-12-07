@@ -44,3 +44,10 @@ No additional per-frame list copy, polling task or exception allocation on the
 normal callback path is introduced. Native frame-loop APIs used directly outside
 the shared scheduler retain their callback contract. Actual FPS, frame-time
 percentiles and native handler cleanup remain device-test tasks for S08.
+
+
+## Point-anchored overlays and modal dimming
+
+Use `workspace.UseOverlays().Show(content, new UiOverlayOptions { AnchorPoint = point, IsModal = true, DismissOnOutsideTap = true })` for context menus opened at a cursor or touch point. The point is in device-independent coordinates relative to the workspace root, not screen pixels or a child control. It is fixed for the session, clamped to the current viewport on resize, and the menu flips horizontally and vertically when space permits. An element Anchor continues to follow its element. Anchor and AnchorPoint cannot both be set; non-finite points are rejected before attachment.
+
+Set `host.ModalBackdropOpacity` on the owner dispatcher (0 through 1, default 0.26). It updates the one dimming scrim under the first hosted modal; nested blockers do not accumulate dimming. Zero leaves the modal input blocker in place. The setting does not affect non-modal popovers or independently configured workspace modal sections. Native hit testing with zero opacity and physical pointer geometry still require platform acceptance.
