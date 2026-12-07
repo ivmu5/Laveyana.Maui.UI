@@ -16,6 +16,9 @@ public sealed class UiWindowsInputAdapter : IDisposable
     private readonly NativeWindow _window;
     private readonly UIElement _root;
     private readonly UiInputPressTracker _presses;
+    private readonly UiInputRouter _router;
+    private readonly CancellationTokenSource _messageShutdown = new();
+    private UiError? _messageError;
     private readonly UiWindowsMouseMessages? _mouseMessages;
     private bool _disposed;
 
@@ -26,6 +29,7 @@ public sealed class UiWindowsInputAdapter : IDisposable
     {
         _window = window;
         _root = root;
+        _router = router;
         _presses = new(router);
         if (useNativeMouseMessages)
             _mouseMessages = UiWindowsMouseMessages.TryAttach(window, RouteMouseMessage);
@@ -64,7 +68,7 @@ public sealed class UiWindowsInputAdapter : IDisposable
     }
 
     /// <summary>Gets the last input dispatch error, when present.</summary>
-    public UiError? LastError => _presses.LastError;
+    public UiError? LastError => _messageError ?? _presses.LastError;
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs args)
     {
@@ -107,11 +111,27 @@ public sealed class UiWindowsInputAdapter : IDisposable
 
     private bool RouteMouseMessage(UiInputGesture gesture)
     {
-        if (_disposed) return false;
-        // A release-only message has no reliable down timestamp. Use the same
-        // gesture policy, but never fabricate a hold or start a second backend.
-        if (!_presses.Press(gesture, UiInputSource.Mouse)) return false;
-        return _presses.Release(gesture);
+        if (_disposed || _router.Resolve(gesture) is not { } action) return false;
+        // Release-only messages have no down timestamp. Dispatch directly so
+        // even a custom very short hold binding cannot reinterpret the release.
+        _ = DispatchMouseMessageAsync(new UiInputRequest(action, UiInputSource.Mouse) { Gesture = gesture },
+            _messageShutdown.Token);
+        return true;
+    }
+
+    private async Task DispatchMouseMessageAsync(UiInputRequest request, CancellationToken token)
+    {
+        try
+        {
+            var result = await _router.RouteAsync(request, token).ConfigureAwait(false);
+            if (result.Status == UiInputStatus.Failed) _messageError = result.Error;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception failure)
+        {
+            _messageError = new("input.windows.message", string.IsNullOrWhiteSpace(failure.Message)
+                ? "Windows mouse message dispatch failed." : failure.Message);
+        }
     }
 
     private void OnMouseInterrupted(object sender, PointerRoutedEventArgs args)
@@ -134,8 +154,14 @@ public sealed class UiWindowsInputAdapter : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _presses.Dispose();
         _disposed = true;
+        try { _presses.Dispose(); }
+        finally
+        {
+            try { _messageShutdown.Cancel(); }
+            catch (AggregateException failure) { System.Diagnostics.Debug.WriteLine(failure); }
+            finally { _messageShutdown.Dispose(); }
+        }
         _window.Activated -= OnWindowActivated;
         _window.Closed -= OnWindowClosed;
         _root.PreviewKeyDown -= OnKeyDown;
