@@ -1,6 +1,8 @@
 name: Publish NuGet
 
 on:
+  # A manually dispatched Verify on master is the recovery path if the
+  # ordinary push verification was never scheduled. Both use the full suite.
   workflow_run:
     workflows: [Verify]
     types: [completed]
@@ -29,7 +31,8 @@ jobs:
       github.repository == 'ivmu5/Laveyana.Maui.UI' &&
       ((github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
+        (github.event.workflow_run.event == 'push' ||
+         github.event.workflow_run.event == 'workflow_dispatch') &&
         github.event.workflow_run.head_branch == 'master' &&
         github.event.workflow_run.head_repository.full_name == github.repository) ||
        github.event_name == 'release' ||
