@@ -44,3 +44,8 @@ No additional per-frame list copy, polling task or exception allocation on the
 normal callback path is introduced. Native frame-loop APIs used directly outside
 the shared scheduler retain their callback contract. Actual FPS, frame-time
 percentiles and native handler cleanup remain device-test tasks for S08.
+
+
+## Optional Windows mouse compatibility backend
+
+`UiWindowsInputAdapter.Attach(window, router, useNativeMouseMessages: true)` requests a top-level HWND subclass for XBUTTONUP, NCXBUTTONUP and browser Back/Forward WM_APPCOMMAND. This mode is exclusive: WinUI pointer handlers are not attached when the subclass succeeds; keyboard handlers continue to use WinUI. A handled XBUTTONUP is consumed before default processing can synthesize another command. The mode preserves release-only behavior (no mouse hold actions). `UsesNativeMouseMessages` reports whether installation succeeded; if it did not, the normal WinUI pointer backend remains active. All commands use the configured router and must be detached on the window thread. Failed removal disables the application callback immediately and leaves the inert hook rooted until native destruction. This mode covers messages actually received by the top-level HWND, not arbitrary child HWNDs or drivers that independently report multiple distinct commands. Verify client/caption mouse buttons, browser-command-only mice, repeated open/close and physical key focus on Windows hardware before selecting it as a product default.
