@@ -138,6 +138,12 @@ public sealed class UiNavigationScope : IAsyncDisposable
         ExecuteAsync(UiNavigationAction.Back, before => before.Temporary is null ? null : _history.BackInHistory(before),
             UiNavigationStatus.NotHandled, cancellationToken, inputAction: UiInputAction.Cancel);
 
+    private async ValueTask<bool> CheckDepartureAsync(UiNavigationPresentation presentation, CancellationToken token)
+    {
+        using var guard = _service?.BeginDepartureGuard();
+        return await _presenter.CanLeaveAsync(presentation, token).ConfigureAwait(false);
+    }
+
     internal async ValueTask<UiNavigationOutcome> ConfirmDepartureAsync(UiNavigationAction action, CancellationToken cancellationToken)
     {
         if (InCallback) return ReentrantFailure();
@@ -152,7 +158,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Stopping);
             ThrowIfStopping(linked.Token, cancellationToken);
             var change = new UiNavigationPresentation(action, before.Current, null);
-            bool canLeave = await _presenter.CanLeaveAsync(change, linked.Token).ConfigureAwait(false);
+            bool canLeave = await CheckDepartureAsync(change, linked.Token).ConfigureAwait(false);
             ThrowIfStopping(linked.Token, cancellationToken);
             if (!canLeave) return new(UiNavigationStatus.Rejected, Snapshot);
             return ReferenceEquals(before, Snapshot) ? new(UiNavigationStatus.NotHandled, before)
@@ -370,7 +376,7 @@ public sealed class UiNavigationScope : IAsyncDisposable
             var presentation = new UiNavigationPresentation(action, before.Current, next.Current) { ProposedSnapshot = next };
             if (presentation.Previous is not null)
             {
-                bool canLeave = await _presenter.CanLeaveAsync(presentation, token).ConfigureAwait(false);
+                bool canLeave = await CheckDepartureAsync(presentation, token).ConfigureAwait(false);
                 ThrowIfStopping(token, cancellationToken);
                 if (!canLeave) return new(UiNavigationStatus.Rejected, Snapshot);
             }
