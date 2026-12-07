@@ -74,3 +74,5 @@ var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
 ```
 
 `LogoUri` refers to an application resource. An absolute `IconFilePath` is supported as a fallback. The chrome uses its four custom caption buttons and collapses the system buttons in every mode. A second maximize action restores the previous size. F11, Escape, tabs, and automatic show/hide in fullscreen remain available. On older Windows versions without AppWindow title bar customization, `Attach` returns `null` and the app can use its existing fallback. Verify the logo, DPI, dragging, all four buttons, and reopening and closing the window on a physical device.
+
+Theme resource keys for built-in color, brush and typography roles are reused across lookups. Each window keeps its own resource dictionary and values. If an application-level theme fails during attachment, the manager releases the system theme subscription and can be attached again.
