@@ -144,6 +144,36 @@ public sealed class WorkspaceWindowTests
         Assert.That(workspace.Context.Scope, Is.SameAs(scope));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task WindowScopeCannotBeTransferredToAnotherWorkspace(bool explicitOwner)
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        var factory = new UiWorkspaceFactory(new UiWorkspaceBuilder().View(Editor, _ => new Label())
+            .Fallback("main", profile => profile.Place(new(Editor))).Build());
+        var dispatcher = new InlineDispatcher();
+        var firstPage = new ContentPage();
+        var firstWindow = new Window(firstPage);
+        await using var workspace = explicitOwner
+            ? factory.AttachOwned(firstWindow, application.CreateChild(UiScopeKind.Window), dispatcher)
+            : factory.Attach(firstWindow, application, dispatcher);
+        var scope = workspace.Context.Scope;
+        var secondPage = new ContentPage();
+        var secondWindow = new Window(secondPage);
+
+        Assert.Throws<InvalidOperationException>(() => factory.AttachOwned(secondWindow, scope, dispatcher));
+        Assert.That(secondPage.Content, Is.Null);
+
+        var outlet = new ContentView();
+        secondPage.Content = outlet;
+        Assert.Throws<InvalidOperationException>(() => factory.AttachOwnedIn(secondWindow, scope, outlet, dispatcher));
+        Assert.That(outlet.Content, Is.Null);
+        Assert.That(firstPage.Content, Is.SameAs(workspace.Root));
+        Assert.That(scope.Stopping.IsCancellationRequested, Is.False);
+        Assert.That(workspace.Resize(Viewport(800, 600)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+    }
+
     [Test]
     public async Task EmbeddedWorkspacePreservesShellAndBorrowedContentAcrossResizeAndShutdown()
     {

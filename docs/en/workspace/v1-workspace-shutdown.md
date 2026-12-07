@@ -52,6 +52,8 @@ Use `UiWorkspaceFactory.AttachOwned(window, existingWindowScope, owner)` when th
 
 For a persistent application-owned visual shell (for example a full-window visualization), `AttachOwnedIn(window, scope, host, owner)` attaches the same workspace to an empty `ContentView` already under the window's page. The shell remains intact on disposal. The caller must keep the host attached until explicit workspace shutdown; workspace overlays and navigation are scoped to this host, not arbitrary shell siblings.
 
+Each window scope can be claimed by one workspace. Passing an already claimed scope to either explicit attach method throws `InvalidOperationException` and leaves the original workspace active. Create a separate window scope for each additional workspace.
+
 ## Existing notification host
 
 For an application-owned visual shell that creates its notification host before workspace attachment, call `workspace.AdoptNotifications(host)`. This exclusively transfers lifetime ownership while preserving the original surface, cards, settings, style and frame source. Layout commits update the compact rail inset; workspace shutdown disposes the host but leaves the surrounding shell. Do not separately dispose the transferred host. `UseNotifications()` returns the adopted instance rather than creating another. Foreign, disposed and conflicting hosts are rejected before transfer. Use the regular `UseNotifications` API when a workspace can create and own its own notification surface from the beginning.
