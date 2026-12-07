@@ -5,7 +5,7 @@ public sealed partial class UiNotificationHost
     private readonly Action? _onFrameDemandChanged;
     private readonly Dictionary<(VisualElement View, string Name), Motion> _motions = new();
     private readonly List<Motion> _frameMotions = new();
-    private bool _displayFramesPaused, _lastDemand;
+    private bool _displayFramesPaused, _lastDemand, _advancingFrame;
     private double? _lastProgressFrame;
     internal bool ReducesMotion { get; private set; }
 
@@ -39,32 +39,40 @@ public sealed partial class UiNotificationHost
     }
 
     /// <summary>Advances the notification motions on the owning UI thread.</summary>
+    /// <remarks>Nested ticks are ignored. A failed motion runs its cleanup and reports the error in <see cref="LastError"/>.</remarks>
     public void AdvanceDisplayFrame(double time)
     {
-        if (!NeedsDisplayFrames || !double.IsFinite(time)) return;
-        _frameMotions.Clear();
-        _frameMotions.AddRange(_motions.Values);
-        foreach (var motion in _frameMotions)
+        if (_advancingFrame || !NeedsDisplayFrames || !double.IsFinite(time)) return;
+        _advancingFrame = true;
+        try
         {
-            if (!_motions.TryGetValue(motion.Key, out var current) || !ReferenceEquals(motion, current)) continue;
-            motion.Start ??= time;
-            double progress = Math.Clamp((time - motion.Start.Value) / motion.Duration, 0, 1);
-            motion.Update(motion.Easing.Ease(progress));
-            if (progress >= 1 && _motions.TryGetValue(motion.Key, out current) && ReferenceEquals(motion, current))
+            _frameMotions.AddRange(_motions.Values);
+            foreach (var motion in _frameMotions)
             {
+                if (!IsCurrent(motion)) continue;
+                motion.Start ??= time;
+                double progress = Math.Clamp((time - motion.Start.Value) / motion.Duration, 0, 1);
+                bool updated = TryUpdateMotion(motion, progress, ease: true);
+                if ((updated && progress < 1) || !IsCurrent(motion)) continue;
                 _motions.Remove(motion.Key);
-                motion.Finished();
+                FinishMotion(motion);
             }
+            if (!_disposed && !PresentationPaused && !ReducesMotion && (_lastProgressFrame is not { } last || time < last ||
+                time - last >= 1d / Style.Policy.ProgressFramesPerSecond - 1e-9))
+            {
+                _lastProgressFrame = time;
+                DrawProgress();
+            }
+            SyncFrameDemand();
         }
-        _frameMotions.Clear();
-        if (!ReducesMotion && (_lastProgressFrame is not { } last || time < last ||
-            time - last >= 1d / Style.Policy.ProgressFramesPerSecond - 1e-9))
+        finally
         {
-            _lastProgressFrame = time;
-            DrawProgress();
+            _frameMotions.Clear();
+            _advancingFrame = false;
         }
-        SyncFrameDemand();
     }
+
+    private bool IsCurrent(Motion motion) => _motions.TryGetValue(motion.Key, out var current) && ReferenceEquals(motion, current);
 
     /// <summary>Finishes active motion when the application pauses display work.</summary>
     public void PauseDisplayFrames(bool paused)
@@ -108,9 +116,30 @@ public sealed partial class UiNotificationHost
         _motions.Clear();
         foreach (var motion in active)
         {
-            motion.Update(1);
-            motion.Finished();
+            TryUpdateMotion(motion, 1, ease: false);
+            FinishMotion(motion);
         }
+    }
+
+    private bool TryUpdateMotion(Motion motion, double progress, bool ease)
+    {
+        try
+        {
+            motion.Update(ease ? motion.Easing.Ease(progress) : progress);
+            return true;
+        }
+        catch (Exception failure)
+        {
+            ReportError("notification.motion", failure);
+            return false;
+        }
+    }
+
+    private void FinishMotion(Motion motion)
+    {
+        // The completion also releases visual state such as a card in the flight layer.
+        try { motion.Finished(); }
+        catch (Exception failure) { ReportError("notification.motion", failure); }
     }
 
     private void SyncFrameDemand()
