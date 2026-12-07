@@ -123,6 +123,7 @@ public sealed class UiInputRouter
     private readonly List<Target> _targets = [];
     private readonly Func<UiInputGesture, UiInputAction?> _bindings;
     private readonly Func<UiInputGesture, UiInputHoldBinding?>? _holds;
+    private Target[]? _orderedTargets;
     private UiNavigationService? _service;
 
     internal void AttachService(UiNavigationService service)
@@ -193,6 +194,7 @@ public sealed class UiInputRouter
             if (scopeRoute && (_service is not null) != managed)
                 throw new InvalidOperationException("Register managed navigation scopes through UiNavigationService.");
             _targets.Add(target);
+            _orderedTargets = null;
         }
         return target;
     }
@@ -232,14 +234,16 @@ public sealed class UiInputRouter
     {
         if (!Enum.IsDefined(input.Action) || !Enum.IsDefined(input.Source) ||
             input.Gesture is { } gesture && !Enum.IsDefined(gesture)) throw new ArgumentOutOfRangeException(nameof(input));
-        Target[] targets;
-        lock (_gate) targets = _targets.AsEnumerable().Reverse().Where(target => (int)target.Layer <= (int)through)
-            .OrderBy(target => target.Layer).ThenByDescending(target => target.Priority).ToArray();
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Target[] targets;
+            // Each route keeps an immutable snapshot. Registration changes affect only later routes.
+            lock (_gate) targets = _orderedTargets ??= _targets.AsEnumerable().Reverse()
+                .OrderBy(static target => target.Layer).ThenByDescending(static target => target.Priority).ToArray();
             foreach (var target in targets)
             {
+                if ((int)target.Layer > (int)through) break;
                 ValueTask<UiInputOutcome> result = default;
                 await Owner.InvokeAsync(() =>
                 {
@@ -305,7 +309,11 @@ public sealed class UiInputRouter
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            lock (owner._gate) owner._targets.Remove(this);
+            lock (owner._gate)
+            {
+                owner._targets.Remove(this);
+                owner._orderedTargets = null;
+            }
         }
     }
 }

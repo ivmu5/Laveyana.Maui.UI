@@ -86,6 +86,26 @@ public sealed class UiInputRouterTests
     }
 
     [Test]
+    public async Task RegistrationChangesOnlyAffectLaterRoutesAndPreserveTheLayerLimit()
+    {
+        var router = new UiInputRouter(new ImmediateDispatcher());
+        var pause = new TaskCompletionSource<UiInputOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var overlay = router.Register(UiInputLayer.Overlay, (_, _) => new(pause.Task));
+        using var fallback = router.Register(UiInputLayer.Platform, (_, _) => ValueTask.FromResult(Handled));
+        var request = new UiInputRequest(UiInputAction.Back);
+        var active = router.RouteCoreAsync(request, default, UiInputLayer.Focus);
+
+        using var modal = router.Register(UiInputLayer.Modal, (_, _) => ValueTask.FromResult(Handled));
+        pause.SetResult(default);
+
+        Assert.That((await active).Status, Is.EqualTo(UiInputStatus.NotHandled));
+        Assert.That((await router.RouteCoreAsync(request, default, UiInputLayer.Focus)).Status, Is.EqualTo(UiInputStatus.Handled));
+        modal.Dispose();
+        Assert.That((await router.RouteCoreAsync(request, default, UiInputLayer.Focus)).Status, Is.EqualTo(UiInputStatus.NotHandled));
+        Assert.That((await router.RouteAsync(request)).Status, Is.EqualTo(UiInputStatus.Handled));
+    }
+
+    [Test]
     public async Task NestedScopeAndHomeHonorUnsavedDataGuards()
     {
         var parentPresenter = new Presenter();
