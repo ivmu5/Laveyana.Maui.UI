@@ -22,6 +22,53 @@ public sealed class UiOverlayHost
     private bool _changing, _placementSuspended, _placementQueued, _anchorPathsChanged, _disposed, _unloadPending, _faulted;
     private readonly List<Entry> _residual = [];
     private double _modalBackdropOpacity = .26;
+    private ExitTransition? _exit;
+    private Action? _exitFrameDemand;
+
+    /// <summary>Whether the host needs visual-only exit frames. Does not imply an open overlay.</summary>
+    public bool NeedsExitFrames => _exit is not null;
+
+    /// <summary>Connects an existing window frame clock. The callback observes NeedsExitFrames.
+    /// Pass null to detach and finish the exit immediately. No separate timer is created.</summary>
+    public void ConfigureExitFrames(Action? onDemandChanged)
+    {
+        VerifyAccess();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        FinishExitCore();
+        _exitFrameDemand = onDemandChanged;
+    }
+
+    /// <summary>Advances the exit using a monotonic timestamp in seconds on the window dispatcher.</summary>
+    public void AdvanceExitFrame(double timestamp)
+    {
+        VerifyAccess();
+        if (_exit is not { } exit) return;
+        if (!double.IsFinite(timestamp))
+        {
+            FinishExitCore();
+            return;
+        }
+        exit.Start ??= timestamp;
+        double elapsed = timestamp - exit.Start.Value;
+        if (elapsed < 0 || elapsed >= exit.Seconds)
+        {
+            FinishExitCore();
+            return;
+        }
+        try { exit.Surface.Opacity = 1 - elapsed / exit.Seconds; }
+        catch (Exception failure)
+        {
+            Record("overlay.exit", failure);
+            FinishExitCore();
+        }
+    }
+
+    /// <summary>Finishes decorative exit visuals, for example when rendering is suspended.</summary>
+    public void FinishExit()
+    {
+        VerifyAccess();
+        FinishExitCore();
+    }
 
     /// <summary>Opacity of the single dimming scrim beneath the first hosted modal or exclusive gesture overlay.
     /// Set on the window dispatcher; updates an existing scrim without reopening its session.</summary>
@@ -78,6 +125,8 @@ public sealed class UiOverlayHost
         ArgumentNullException.ThrowIfNull(content);
         options ??= new();
         if (content.Parent is not null) throw new ArgumentException("Overlay content already has a parent.", nameof(content));
+        if (!double.IsFinite(options.ExitFadeSeconds) || options.ExitFadeSeconds < 0 || options.ExitFadeSeconds > 1)
+            throw new ArgumentException("Exit fade must be finite and between zero and one second.", nameof(options));
         if (!Enum.IsDefined(options.Placement) || !double.IsFinite(options.BottomSheetBreakpoint) ||
             options.BottomSheetBreakpoint <= 0 || !double.IsFinite(options.BottomSheetTopInset) ||
             options.BottomSheetTopInset < 0)
@@ -113,6 +162,8 @@ public sealed class UiOverlayHost
         _changing = true;
         try
         {
+            // A new overlay must never share the viewport with a retired visual.
+            FinishExitCore();
             _entries.Add(entry);
             if (options.PointerCaptureOwner is { } captureOwner)
                 captureOwner.Unloaded += OnCaptureOwnerUnloaded;
@@ -200,7 +251,8 @@ public sealed class UiOverlayHost
     internal void SuspendPlacement(bool suspended)
     {
         _placementSuspended = suspended;
-        if (!suspended) QueuePlacement();
+        if (suspended) FinishExitCore();
+        else QueuePlacement();
     }
 
     internal void Dispose()
@@ -208,6 +260,8 @@ public sealed class UiOverlayHost
         if (_disposed) return;
         _disposed = true;
         _unloadPending = false;
+        FinishExitCore();
+        _exitFrameDemand = null;
         var failures = new List<Exception>();
         Attempt(failures, () => _root.SizeChanged -= OnGeometryChanged);
         Attempt(failures, () => _root.Unloaded -= OnUnloaded);
@@ -259,6 +313,14 @@ public sealed class UiOverlayHost
         bool wasChanging = _changing;
         var focus = _entries[index].PreviousFocus;
         var closed = _entries.GetRange(index, _entries.Count - index);
+        var exitEntry = index == 0 && closed.Count == 1 && !_disposed && !_placementSuspended &&
+            _exitFrameDemand is not null && closed[0].Options.ExitFadeSeconds > 0 &&
+            closed[0].Options.PointerCaptureOwner is null && closed[0].Options.BackNavigationScope is null &&
+            reason is (UiOverlayCloseReason.Programmatic or UiOverlayCloseReason.Action or
+                UiOverlayCloseReason.Back or UiOverlayCloseReason.OutsideTap)
+            ? closed[0] : null;
+        var exitBounds = exitEntry is null ? Rect.Zero : AbsoluteLayout.GetLayoutBounds(exitEntry.Frame);
+        var exitColor = exitEntry?.DimsBackdrop == true ? exitEntry.Blocker?.Color : null;
         var failures = new List<Exception>();
         _changing = true;
         _entries.RemoveRange(index, closed.Count);
@@ -297,6 +359,10 @@ public sealed class UiOverlayHost
         }
         finally
         {
+            // This visual is independent of the closed entry and its result.
+            // Failure to animate must never fault an otherwise successful close.
+            if (failures.Count == 0 && exitEntry is not null && !_unloadPending && !_faulted)
+                TryStartExit(exitEntry, exitBounds, exitColor);
             UiError? error = failures.Count == 0 ? null : Record("overlay.close",
                 new AggregateException("One or more overlay close steps failed.", failures).Flatten());
             // Complete every session once even if native detachment failed.
@@ -306,6 +372,84 @@ public sealed class UiOverlayHost
             EndChange(wasChanging);
         }
         return failures.Count == 0 ? null : new AggregateException(failures).Flatten();
+    }
+
+    private void TryStartExit(Entry entry, Rect bounds, Color? color)
+    {
+        if (_exitFrameDemand is null || !OverlayLayer.IsEnabled || _disposed ||
+            _placementSuspended || _unloadPending) return;
+        AbsoluteLayout? surface = null;
+        try
+        {
+            bool validBounds = double.IsFinite(bounds.X) && double.IsFinite(bounds.Y) &&
+                double.IsFinite(bounds.Width) && double.IsFinite(bounds.Height) &&
+                bounds.Width > 0 && bounds.Height > 0;
+            View? visual = validBounds ? entry.Options.ExitVisualFactory?.Invoke() : null;
+            if (visual is not null && (ReferenceEquals(visual, entry.Content) || visual.Parent is not null))
+                throw new InvalidOperationException("Exit visuals must be independent unattached decorative views.");
+            if (visual is null && (color is null || color.Alpha <= 0)) return;
+
+            surface = new AbsoluteLayout
+            {
+                InputTransparent = true, CascadeInputTransparent = true,
+                IsEnabled = false, IsClippedToBounds = true
+            };
+            if (color is { Alpha: > 0 })
+            {
+                var scrim = new BoxView { Color = color, InputTransparent = true };
+                AbsoluteLayout.SetLayoutFlags(scrim, AbsoluteLayoutFlags.All);
+                AbsoluteLayout.SetLayoutBounds(scrim, new(0, 0, 1, 1));
+                surface.Children.Add(scrim);
+            }
+            if (visual is not null)
+            {
+                visual.InputTransparent = true;
+                visual.IsEnabled = false;
+                AbsoluteLayout.SetLayoutBounds(visual, bounds);
+                surface.Children.Add(visual);
+            }
+            AbsoluteLayout.SetLayoutFlags(surface, AbsoluteLayoutFlags.All);
+            AbsoluteLayout.SetLayoutBounds(surface, new(0, 0, 1, 1));
+            _exit = new(surface, entry.Options.ExitFadeSeconds);
+            OverlayLayer.Children.Add(surface);
+            NotifyExitFrameDemand();
+        }
+        catch (Exception failure)
+        {
+            Record("overlay.exit", failure);
+            if (_exit is not null) FinishExitCore();
+            else if (surface is not null) RemoveExitSurface(surface);
+        }
+    }
+
+    private void FinishExitCore()
+    {
+        if (_exit is not { } exit) return;
+        _exit = null;
+        RemoveExitSurface(exit.Surface);
+        try { NotifyExitFrameDemand(); }
+        catch (Exception failure) { Record("overlay.exit.clock", failure); }
+    }
+
+    private void RemoveExitSurface(AbsoluteLayout surface)
+    {
+        // Even a failed native removal must not leave a visible or interactive
+        // retired card. The layer itself is removed at workspace shutdown.
+        var failures = new List<Exception>();
+        Attempt(failures, () => surface.IsVisible = false);
+        Attempt(failures, () => surface.Children.Clear());
+        Attempt(failures, () => OverlayLayer.Children.Remove(surface));
+        if (failures.Count != 0)
+            Record("overlay.exit.cleanup", new AggregateException(failures).Flatten());
+    }
+
+    private void NotifyExitFrameDemand() => _exitFrameDemand?.Invoke();
+
+    private sealed class ExitTransition(AbsoluteLayout surface, double seconds)
+    {
+        internal AbsoluteLayout Surface { get; } = surface;
+        internal double Seconds { get; } = seconds;
+        internal double? Start;
     }
 
     private void DetachEntry(Entry entry, List<Exception> failures)
@@ -377,6 +521,7 @@ public sealed class UiOverlayHost
         if (!_changing && _unloadPending)
         {
             _unloadPending = false;
+            FinishExitCore();
             CloseFrom(0, UiOverlayCloseReason.WindowClosed, restoreFocus: false);
         }
         else if (!_changing && Top is { Options.PointerCaptureOwner: not null, CaptureOwnerLost: true })
@@ -515,19 +660,24 @@ public sealed class UiOverlayHost
         }
     }
 
-    private void OnGeometryChanged(object? sender, EventArgs args) => QueuePlacement();
+    private void OnGeometryChanged(object? sender, EventArgs args)
+    {
+        if (ReferenceEquals(sender, _root)) FinishExitCore();
+        QueuePlacement();
+    }
     private void OnScrolled(object? sender, ScrolledEventArgs args) => QueuePlacement();
     private void OnUnloaded(object? sender, EventArgs args)
     {
         if (_changing) { _unloadPending = true; return; }
+        FinishExitCore();
         CloseFrom(0, UiOverlayCloseReason.WindowClosed, restoreFocus: false);
     }
 
     private void OnOverlayLayerChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(VisualElement.IsEnabled) &&
-            Top?.Options.PointerCaptureOwner is not null && !OverlayLayer.IsEnabled)
-            QueuePlacement();
+        if (args.PropertyName != nameof(VisualElement.IsEnabled) || OverlayLayer.IsEnabled) return;
+        FinishExitCore();
+        if (Top?.Options.PointerCaptureOwner is not null) QueuePlacement();
     }
 
     private void OnCaptureOwnerUnloaded(object? sender, EventArgs args)
