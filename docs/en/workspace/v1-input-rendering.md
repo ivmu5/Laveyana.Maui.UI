@@ -35,6 +35,11 @@ a broken external IDisposable may fail to release native resources, which the
 scheduler cannot guarantee. All frame APIs and source ticks remain UI-owner-only.
 Finite animation failures continue to fault their own tasks.
 
+`UiNotificationHost` ignores nested display ticks while a batch of motions runs.
+If one motion fails, the host records `notification.motion` in `LastError`,
+attempts that motion's cleanup, and advances the other motions. Notification
+transitions use source timestamps to determine progress.
+
 No additional per-frame list copy, polling task or exception allocation on the
 normal callback path is introduced. Native frame-loop APIs used directly outside
 the shared scheduler retain their callback contract. Actual FPS, frame-time
