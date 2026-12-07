@@ -136,6 +136,9 @@ public sealed class UiInputRouter
         }
     }
 
+    internal void RegisterGuardDismissal(Func<UiInputOutcome> dismiss) =>
+        Volatile.Read(ref _service)?.RegisterGuardDismissal(dismiss);
+
     internal bool OwnsManagedScope(UiNavigationScope scope) =>
         Volatile.Read(ref _service)?.OwnsScope(scope) == true;
 
