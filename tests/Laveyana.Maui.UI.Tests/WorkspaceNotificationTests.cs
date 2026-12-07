@@ -1,5 +1,6 @@
 using Laveyana.Maui.UI.Layout;
 using Laveyana.Maui.UI.Notifications;
+using Microsoft.Maui.Controls;
 using NUnit.Framework;
 
 namespace Laveyana.Maui.UI.Tests;
@@ -7,6 +8,35 @@ namespace Laveyana.Maui.UI.Tests;
 [TestFixture]
 public sealed class WorkspaceNotificationTests
 {
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NotificationConstructionFailureRestoresTheSuppliedGrid(bool splitFlow)
+    {
+        var existing = new Label();
+        var grid = new Grid { Children = { existing } };
+        var style = new UiNotificationStyle { SplitNotificationFlow = splitFlow };
+        var failure = new InvalidOperationException("Inset calculation failed.");
+
+        Assert.That(Assert.Throws<InvalidOperationException>(() => new UiNotificationHost(grid, style, () => throw failure)),
+            Is.SameAs(failure));
+        Assert.That(grid.Children, Is.EqualTo(new[] { existing }));
+
+        using (var host = new UiNotificationHost(grid, style))
+            Assert.That(grid.Children.Count, Is.EqualTo(splitFlow ? 4 : 2));
+        Assert.That(grid.Children, Is.EqualTo(new[] { existing }));
+    }
+
+    [Test]
+    public void NullFrameDemandCallbackDoesNotAttachNotificationSurfaces()
+    {
+        var grid = new Grid();
+
+        var failure = Assert.Throws<ArgumentNullException>(() => new UiNotificationHost(grid, null, null, null!));
+
+        Assert.That(failure!.ParamName, Is.EqualTo("onFrameDemandChanged"));
+        Assert.That(grid.Children, Is.Empty);
+    }
+
     [Test]
     public void CenterAndSymmetricRailsRemainIndependentOfTheirContents()
     {

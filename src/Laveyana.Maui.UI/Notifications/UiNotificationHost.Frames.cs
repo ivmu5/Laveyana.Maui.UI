@@ -14,10 +14,10 @@ public sealed partial class UiNotificationHost
     /// <param name="style">Optional application theme and labels.</param>
     /// <param name="topInset">Optional reserved space above the overlay.</param>
     /// <param name="onFrameDemandChanged">Reevaluates the application's frame subscription.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="host"/> or <paramref name="onFrameDemandChanged"/> is null.</exception>
     public UiNotificationHost(Grid host, UiNotificationStyle? style, Func<double>? topInset, Action onFrameDemandChanged)
-        : this(host, style, topInset)
+        : this(onFrameDemandChanged ?? throw new ArgumentNullException(nameof(onFrameDemandChanged)), host, style, topInset)
     {
-        _onFrameDemandChanged = onFrameDemandChanged ?? throw new ArgumentNullException(nameof(onFrameDemandChanged));
     }
 
     /// <summary>Whether entrance, expansion, exit or progress updates need display ticks.</summary>
