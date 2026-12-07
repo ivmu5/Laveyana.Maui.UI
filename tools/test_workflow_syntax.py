@@ -68,10 +68,16 @@ jobs:
             self.assertEqual(triggers["workflow_dispatch"]["inputs"]["release_tag"]["required"], "true")
             jobs = workflow["jobs"]
             select = jobs["select"]
-            for condition in ("conclusion == 'success'", "event == 'push'",
+            for condition in ("conclusion == 'success'",
+                              "(github.event.workflow_run.event == 'push' ||",
+                              "github.event.workflow_run.event == 'workflow_dispatch') &&",
                               "head_branch == 'master'", "head_repository.full_name == github.repository",
                               "github.ref == 'refs/heads/master'"):
                 self.assertIn(condition, select["if"])
+            self.assertNotIn("event == 'pull_request'", select["if"])
+            verify = yaml.load((root / "verify.yml").read_text(encoding="utf-8"), Loader=StrictLoader)
+            self.assertIn("workflow_dispatch", verify["on"])
+            self.assertIn("master", verify["on"]["push"]["branches"])
             script = select["steps"][1]["run"]
             for guard in ("git ls-remote --exit-code", "Release $tag already exists",
                           "Verify is not for the latest master commit", "git merge-base --is-ancestor",
