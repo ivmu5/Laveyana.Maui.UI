@@ -337,11 +337,48 @@ public sealed partial class UiNotificationHost : IDisposable
         [NotNullWhen(true)] out UiNotification? notification,
         UiNotificationPriority priority = UiNotificationPriority.Normal)
     {
+        ValidateAccumulationRequest(key, title, priority);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item);
+        return TryAppendCore(key, title, new ReadOnlySpan<string>(in item), 1, out notification, priority);
+    }
+
+    /// <summary>Appends a batch of events to a live transient card and refreshes the card once.</summary>
+    /// <param name="key">The case-sensitive group key within this host.</param>
+    /// <param name="title">The title displayed with the accumulated count.</param>
+    /// <param name="recentItems">The most recent display lines in event order, oldest first.</param>
+    /// <param name="eventCount">The total number of events in the batch, including any omitted prefix.</param>
+    /// <param name="notification">The admitted or updated card.</param>
+    /// <param name="priority">The minimum priority of the resulting card.</param>
+    /// <returns>Whether the host admitted the batch.</returns>
+    /// <remarks>Call on the owning UI thread. Supply at least one display line. The host reads only the tail
+    /// needed for the preview. If the batch omits any older lines, those events still count toward the total.</remarks>
+    public bool TryAppendNotificationBatch(string key, string title, ReadOnlySpan<string> recentItems, int eventCount,
+        [NotNullWhen(true)] out UiNotification? notification,
+        UiNotificationPriority priority = UiNotificationPriority.Normal)
+    {
+        ValidateAccumulationRequest(key, title, priority);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(eventCount);
+        if (recentItems.IsEmpty || recentItems.Length > eventCount)
+            throw new ArgumentException("Supply at least one recent line and at most one per event.", nameof(recentItems));
+
+        var preview = recentItems[^Math.Min(recentItems.Length, Style.Policy.MaximumAccumulatedItems)..];
+        foreach (string line in preview)
+            if (string.IsNullOrWhiteSpace(line))
+                throw new ArgumentException("Preview lines cannot be blank.", nameof(recentItems));
+        return TryAppendCore(key, title, preview, eventCount, out notification, priority);
+    }
+
+    private void ValidateAccumulationRequest(string key, string title, UiNotificationPriority priority)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
-        ArgumentException.ThrowIfNullOrWhiteSpace(item);
         if (!Enum.IsDefined(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
+    }
+
+    private bool TryAppendCore(string key, string title, ReadOnlySpan<string> preview, int eventCount,
+        [NotNullWhen(true)] out UiNotification? notification, UiNotificationPriority priority)
+    {
         notification = null;
         // The number of candidates is already bounded by the host policy. Keeping
         // the key on its card avoids a separate registry retaining dismissed cards.
@@ -349,14 +386,14 @@ public sealed partial class UiNotificationHost : IDisposable
         {
             if (existing.IsDismissed || existing.Accumulation is not { } batch ||
                 !string.Equals(batch.Key, key, StringComparison.Ordinal)) continue;
-            batch.Append(item);
+            batch.Append(preview, eventCount);
             existing.RefreshAccumulation(batch.FormatTitle(title), batch.FormatMessage(), priority);
             notification = existing;
             return true;
         }
 
         var accumulation = new NotificationAccumulation(key, Style.Policy.MaximumAccumulatedItems);
-        accumulation.Append(item);
+        accumulation.Append(preview, eventCount);
         if (!TryShowNotification(accumulation.FormatTitle(title), accumulation.FormatMessage(),
             out var created, priority: priority)) return false;
         created.Accumulation = accumulation;

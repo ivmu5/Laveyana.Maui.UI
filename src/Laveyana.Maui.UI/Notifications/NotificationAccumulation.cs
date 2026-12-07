@@ -8,7 +8,15 @@ internal sealed class NotificationAccumulation(string key, int capacity)
     internal string Key { get; } = key;
     internal long Count { get; private set; }
 
-    internal void Append(string item)
+    internal void Append(ReadOnlySpan<string> recentItems, int eventCount)
+    {
+        // A missing prefix in this batch also displaces the prior preview.
+        if (eventCount > recentItems.Length) _recent.Clear();
+        foreach (string item in recentItems) AppendLine(item);
+        Count += Math.Min(eventCount, long.MaxValue - Count);
+    }
+
+    private void AppendLine(string item)
     {
         if (item.Length > MaximumLineLength)
         {
@@ -21,7 +29,6 @@ internal sealed class NotificationAccumulation(string key, int capacity)
         item = item.ReplaceLineEndings(" ");
         if (_recent.Count == capacity) _recent.Dequeue();
         _recent.Enqueue(item);
-        if (Count < long.MaxValue) Count++;
     }
 
     internal string FormatTitle(string title) => $"{title} ({Count:N0})";
