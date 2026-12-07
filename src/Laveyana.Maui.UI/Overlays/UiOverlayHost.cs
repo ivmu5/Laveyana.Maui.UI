@@ -58,8 +58,8 @@ public sealed class UiOverlayHost
     {
         (_root, _owner, Router, _setModal, _inWorkspaceModal, _setAppearance) =
             (root, owner, router, setModal, inWorkspaceModal, setAppearance);
-        _modalInput = router.Register(UiInputLayer.Modal, (input, _) => Route(input, modal: true));
-        _overlayInput = router.Register(UiInputLayer.Overlay, (input, _) => Route(input, modal: false));
+        _modalInput = router.Register(UiInputLayer.Modal, (input, token) => Route(input, modal: true, token));
+        _overlayInput = router.Register(UiInputLayer.Overlay, (input, token) => Route(input, modal: false, token));
         _root.SizeChanged += OnGeometryChanged;
         _root.Unloaded += OnUnloaded;
     }
@@ -77,6 +77,14 @@ public sealed class UiOverlayHost
         ArgumentNullException.ThrowIfNull(content);
         options ??= new();
         if (content.Parent is not null) throw new ArgumentException("Overlay content already has a parent.", nameof(content));
+        if (!Enum.IsDefined(options.Placement) || !double.IsFinite(options.BottomSheetBreakpoint) ||
+            options.BottomSheetBreakpoint <= 0 || !double.IsFinite(options.BottomSheetTopInset) ||
+            options.BottomSheetTopInset < 0)
+            throw new ArgumentException("Invalid overlay placement settings.", nameof(options));
+        if (options.BackNavigationScope is { } backScope &&
+            (!options.IsModal || !options.DismissOnBack || options.DismissOnOutsideTap ||
+                !Router.OwnsManagedScope(backScope)))
+            throw new ArgumentException("A navigation-owned Back requires a modal and a scope of this window.", nameof(options));
         if (options.AnchorPoint is { } point &&
             (options.Anchor is not null || !double.IsFinite(point.X) || !double.IsFinite(point.Y)))
             throw new ArgumentException("Use one anchor and supply a finite workspace-root point.", nameof(options));
@@ -212,7 +220,7 @@ public sealed class UiOverlayHost
 
     private Entry? Top => _entries.Count == 0 ? null : _entries[^1];
 
-    private ValueTask<UiInputOutcome> Route(UiInputRequest input, bool modal)
+    private ValueTask<UiInputOutcome> Route(UiInputRequest input, bool modal, CancellationToken token)
     {
         if (_disposed) return ValueTask.FromResult(default(UiInputOutcome));
         if (_changing) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
@@ -223,6 +231,8 @@ public sealed class UiOverlayHost
         if (input.Action is not (UiInputAction.Back or UiInputAction.Cancel))
             return ValueTask.FromResult(modal ? new UiInputOutcome(UiInputStatus.Cancelled) : default);
         if (!top.Options.DismissOnBack) return ValueTask.FromResult(new UiInputOutcome(UiInputStatus.Cancelled));
+        if (top.Options.BackNavigationScope is { } scope)
+            return Router.RouteOverlayBackAsync(scope, token);
         var failure = CloseFrom(_entries.Count - 1, UiOverlayCloseReason.Back, restoreFocus: true);
         return ValueTask.FromResult(failure is null ? new UiInputOutcome(UiInputStatus.Handled)
             : new UiInputOutcome(UiInputStatus.Failed, LastError));
@@ -368,28 +378,33 @@ public sealed class UiOverlayHost
             {
                 current = i;
                 var entry = _entries[i];
+                bool sheet = measured && UiOverlayPlacement.UseBottomSheet(viewport, entry.Options);
                 Rect? anchorBounds = null;
                 if (entry.Options.Anchor is { } anchor)
                 {
                     bool visible = BelongsTo(anchor, _root, requireVisible: true);
                     bool anchorMeasured = measured && anchor.Width > 0 && anchor.Height > 0;
-                    if (visible && anchorMeasured) anchorBounds = UiOverlayPlacement.AnchorBounds(anchor, _root, viewport);
-                    if (!visible || anchorMeasured && anchorBounds is null)
+                    if (visible && anchorMeasured && !sheet) anchorBounds = UiOverlayPlacement.AnchorBounds(anchor, _root, viewport);
+                    if (!visible || !sheet && anchorMeasured && anchorBounds is null)
                     {
                         CloseFrom(i, UiOverlayCloseReason.AnchorUnavailable, restoreFocus: true);
                         break;
                     }
-                    if (anchorBounds is null)
+                    if (!sheet && anchorBounds is null)
                     {
                         AbsoluteLayout.SetLayoutBounds(entry.Frame, Rect.Zero);
                         continue;
                     }
                 }
                 if (!measured) continue;
-                var desired = ((IView)entry.Content).Measure(limit.Width, limit.Height);
-                var bounds = entry.Options.AnchorPoint is { } point
-                    ? UiOverlayPlacement.PlaceAtPoint(viewport, desired, point)
-                    : UiOverlayPlacement.Place(viewport, desired, anchorBounds);
+                var measureLimit = sheet
+                    ? UiOverlayPlacement.BottomSheetAvailable(viewport, entry.Options.BottomSheetTopInset) : limit;
+                var desired = ((IView)entry.Content).Measure(measureLimit.Width, measureLimit.Height);
+                var bounds = sheet
+                    ? UiOverlayPlacement.PlaceBottomSheet(viewport, desired, entry.Options.BottomSheetTopInset)
+                    : entry.Options.AnchorPoint is { } point
+                        ? UiOverlayPlacement.PlaceAtPoint(viewport, desired, point)
+                        : UiOverlayPlacement.Place(viewport, desired, anchorBounds);
                 if (AbsoluteLayout.GetLayoutBounds(entry.Frame) != bounds) AbsoluteLayout.SetLayoutBounds(entry.Frame, bounds);
             }
         }
