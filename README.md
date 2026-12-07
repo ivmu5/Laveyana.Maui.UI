@@ -33,7 +33,7 @@ Use a .NET 10 MAUI project with the workloads for its target platforms. The repo
 dotnet add package Laveyana.Maui.UI
 ```
 
-V1 uses the shared version `1.26.12.4` for all three packages. Check NuGet availability before installing; for an unpublished revision use a pinned source build. Verify archives are CI candidates, not public releases. [Migration guide](docs/en/getting-started/migration.md)
+V1 uses the shared version `1.26.12.6` for all three packages. Check NuGet availability before installing; for an unpublished revision use a pinned source build. Verify archives are CI candidates, not public releases. [Migration guide](docs/en/getting-started/migration.md)
 
 Add platform packages only to the matching targets. All three are released together; use the same published version. Version numbers follow `v.YY.MM.vv` rather than SemVer; major zero indicates an API that may change. The Git tag uses a `v` prefix, the NuGet version does not.
 
@@ -43,7 +43,7 @@ Add platform packages only to the matching targets. All three are released toget
 ```xml
 <!-- Example: use the same published version for all packages. -->
 <PropertyGroup>
-  <LaveyanaUiVersion>1.26.12.4</LaveyanaUiVersion>
+  <LaveyanaUiVersion>1.26.12.6</LaveyanaUiVersion>
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
