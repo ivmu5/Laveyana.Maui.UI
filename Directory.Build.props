@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>1.26.12.6</LaveyanaVersion>
+    <LaveyanaVersion>1.26.12.7</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation;navigation;observable;workspace</PackageTags>
-    <PackageReleaseNotes>Add adaptive bottom sheets, navigation-owned modal Back, captured-pointer gesture overlays, independent visual-only exit transitions and exact departure-confirmation dismissal during pending navigation. Existing defaults and signatures are preserved. Includes regression tests and bilingual migration documentation. Native capture, focus, safe areas and hit testing remain device acceptance checks.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add batched notification accumulation with one presentation update, an exact event count and a bounded preview. Reuse built-in theme resource keys across lookups and release the system theme subscription after attachment failure. Includes regression tests and bilingual migration documentation. Native rendering and device-level performance remain acceptance checks.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
