@@ -29,7 +29,7 @@ public sealed class CapturedPointerOverlayTests
             Assert.That((await router.RouteAsync(new(UiInputAction.Forward))).Status, Is.EqualTo(UiInputStatus.Cancelled));
             Assert.That(session.Completion.IsCompleted, Is.False);
             Assert.That((await router.RouteAsync(new(UiInputAction.Back))).Status, Is.EqualTo(UiInputStatus.Handled));
-            Assert.That(await session.Completion, Is.EqualTo(UiOverlayCloseReason.Back));
+            Assert.That(await session.Completion.WaitAsync(TimeSpan.FromSeconds(2)), Is.EqualTo(UiOverlayCloseReason.Back));
             Assert.That(host.OpenCount, Is.Zero);
             Assert.That(source.IsEnabled, Is.True);
             Assert.That(host.OverlayLayer.Children, Is.Empty);
@@ -49,15 +49,15 @@ public sealed class CapturedPointerOverlayTests
         {
             var first = host.Show(new Grid(), new() { PointerCaptureOwner = source });
             source.IsEnabled = false;
-            Assert.That(await first.Completion, Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
+            Assert.That(await first.Completion.WaitAsync(TimeSpan.FromSeconds(2)), Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
             source.IsEnabled = true;
             var second = host.Show(new Grid(), new() { PointerCaptureOwner = source });
             host.OverlayLayer.IsEnabled = false;
-            Assert.That(await second.Completion, Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
+            Assert.That(await second.Completion.WaitAsync(TimeSpan.FromSeconds(2)), Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
             host.OverlayLayer.IsEnabled = true;
             var third = host.Show(new Grid(), new() { PointerCaptureOwner = source });
             root.Children.Remove(source);
-            Assert.That(await third.Completion, Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
+            Assert.That(await third.Completion.WaitAsync(TimeSpan.FromSeconds(2)), Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
             Assert.That(host.OpenCount, Is.Zero);
         }
         finally { host.Dispose(); }
