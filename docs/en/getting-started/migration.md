@@ -43,3 +43,8 @@ Existing `Attach` and `UseNotifications` entry points remain available. An appli
 ## Stabilization in 1.26.12.3
 
 This version incorporates the six code fixes from the [ten-pass audit of 1.26.12.2](../history/v1.26.12.2-audit.md). Existing public signatures remain unchanged. Upgrade the shared package and both applicable platform adapters together, after verifying the package is available. The second attachment of an already claimed window scope is now rejected; allocate one scope per workspace. Notification attachment failure rolls back attached visuals, and nested external frame ticks are ignored. Input routing keeps a stable ordered snapshot until registrations change. A successful save acknowledgement is accepted even if the optional retention clock fails. Numeric accessibility descriptions follow the UI culture (Russian or English fallback). Native focus, gestures, display timing and device performance still require the documented acceptance checks.
+
+
+## Native input and overlay options in 1.26.12.4
+
+Update all applicable packages together after verifying NuGet availability. Existing calls keep their defaults. Windows consumers may opt into `UiWindowsInputAdapter.Attach(window, router, useNativeMouseMessages: true)`; inspect `UsesNativeMouseMessages` for fallback. Context menus may specify `UiOverlayOptions.AnchorPoint` in workspace-root DIP coordinates, instead of an element anchor. Set `UiOverlayHost.ModalBackdropOpacity` on the owner dispatcher to update the shared dimming scrim. See [input and rendering](../workspace/v1-input-rendering.md) for native limitations and acceptance checks.
