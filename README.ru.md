@@ -33,7 +33,7 @@ Laveyana.Maui.UI объединяет области приложения, на�
 dotnet add package Laveyana.Maui.UI
 ```
 
-V1 использует общую версию `1.26.12.4` для всех трёх пакетов. Перед установкой проверьте наличие версии на NuGet; для неопубликованной ревизии используйте сборку зафиксированных исходников. Архивы Verify — кандидаты CI, а не публичные релизы. [Руководство по миграции](docs/ru/getting-started/migration.md)
+V1 использует общую версию `1.26.12.5` для всех трёх пакетов. Перед установкой проверьте наличие версии на NuGet; для неопубликованной ревизии используйте сборку зафиксированных исходников. Архивы Verify — кандидаты CI, а не публичные релизы. [Руководство по миграции](docs/ru/getting-started/migration.md)
 
 Подключайте платформенные пакеты только к соответствующим целевым платформам. Все три выпускаются совместно; используйте одну опубликованную версию. Номера следуют схеме `v.YY.MM.vv`, а не SemVer; глобальная версия 0 означает, что API может изменяться. Git-тег содержит префикс `v`, версия NuGet — нет.
 
@@ -43,7 +43,7 @@ V1 использует общую версию `1.26.12.4` для всех тр
 ```xml
 <!-- Example: use the same published version for all packages. -->
 <PropertyGroup>
-  <LaveyanaUiVersion>1.26.12.4</LaveyanaUiVersion>
+  <LaveyanaUiVersion>1.26.12.5</LaveyanaUiVersion>
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
