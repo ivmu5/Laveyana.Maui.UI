@@ -15,9 +15,9 @@ The default preset is now `UiPalettePreset.Laveyana`. The additional green-blue 
 
 Keep the application ID, `Preferences` keys, and data paths during migration. The consuming application owns platform permissions and domain models.
 
-## Preparing for V1
+## Migrating to V1
 
-Verify V1 source through project references or a separate local feed. The CI candidate and the published `0.26.12.3` package contain different code even when their version strings match. Keep the published-package build path available until V1 is published.
+The first stable V1 release is `1.26.12.1`. Build unreleased revisions through project references or a separate local feed, rather than treating a CI candidate with the same version as an already published package as interchangeable. Keep a known-good published-package build until the new package and application behavior are verified.
 
 - S01. Create observable models, collections, and RAM transactions on their owner. For background loads, read the DTO and construct the model using `UiStateOwner.CreateAsync`. Initialize the snapshot on the owner before passing it to background work. Pass captured data when crossing threads.
 - S02. From a job, request cancellation or shutdown using `RequestCancellation` or `RequestStop`. The external owner awaits `CancelAsync` or `DisposeAsync` as appropriate.
@@ -29,3 +29,13 @@ Verify V1 source through project references or a separate local feed. The CI can
 - S09. Extensions in the `State` namespace expose `CaptureSnapshot`, `BeginUpdate`, `Subscribe`, and `GetRevision` on concrete generated models. A full notification host leaves the job running. Handle `false` from `TryTrack` and aggregate progress when appropriate.
 
 For LavPulse, check uninterrupted audio, track analysis, the library, queue persistence, adaptive layout, and the master spectrum. For LavOSC, check continuous OSC delivery and decoupling of modules from rendering. Perform consumer acceptance on the exact candidate SHA. [V1 readiness](../maintainers/v1-release-readiness.md) · [Device verification](../maintainers/v1-stress-device-verification.md)
+
+## Workspace ownership changes in 1.26.12.2
+
+The 1.26.12.2 source adds three optional APIs. Check actual NuGet availability before switching from the previous package.
+
+- `UiWorkspaceFactory.AttachOwned` transfers an existing window scope, with explicit shutdown by the application.
+- `UiWorkspaceFactory.AttachOwnedIn` embeds the workspace in an existing empty ContentView in the window's page, preserving the application shell.
+- `UiWorkspaceWindow.AdoptNotifications` transfers an existing host without recreating cards or changing its display clock and surface.
+
+Existing `Attach` and `UseNotifications` entry points remain available. An application adopting a scope must join its own work before awaiting workspace disposal and then release its parent scope. Do not separately dispose transferred resources. See [workspace shutdown](../workspace/v1-workspace-shutdown.md) for precise lifetime rules. Compilation and package verification do not establish native focus, resize, input or rendering parity.
