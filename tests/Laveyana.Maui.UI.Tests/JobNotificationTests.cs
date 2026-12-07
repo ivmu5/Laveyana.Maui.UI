@@ -372,12 +372,39 @@ public sealed class JobNotificationTests
     }
 
     [Test]
+    public void BatchRefreshesTheSameCardOnceAndDropsTheMissingPrefixFromThePreview()
+    {
+        WithHost((root, host, dispatcher) =>
+        {
+            host.SetReducedMotion(true);
+            Assert.That(host.TryAppendNotification("queue.add", "Added", "Before the batch", out var original), Is.True);
+            var timer = dispatcher.Timers.Single();
+            int starts = timer.StartCount;
+
+            Assert.That(host.TryAppendNotificationBatch("queue.add", "Added", ["Earlier", "Latest"], 10_000, out var updated), Is.True);
+            Assert.That(updated, Is.SameAs(original));
+            Assert.That(updated!.AccumulatedCount, Is.EqualTo(10_001));
+            Assert.That(host.GetUsage().Transient, Is.EqualTo(1));
+            Assert.That(timer.StartCount, Is.EqualTo(starts + 1));
+            Assert.That(Text(updated.Card), Does.Contain($"… (+{9_999:N0}){Environment.NewLine}• Earlier{Environment.NewLine}• Latest"));
+
+            Assert.That(host.TryAppendNotificationBatch("queue.add", "Added", ["Next", "Last"], 2, out _), Is.True);
+            var expected = $"… (+{10_000:N0}){Environment.NewLine}• Latest{Environment.NewLine}• Next{Environment.NewLine}• Last";
+            Assert.That(Text(updated.Card), Does.Contain(expected));
+            Assert.Throws<ArgumentException>(() => host.TryAppendNotificationBatch("queue.add", "Added", ["Valid", " "], 2, out _));
+            Assert.Throws<ArgumentException>(() => host.TryAppendNotificationBatch("queue.add", "Added", ["A", "B"], 1, out _));
+            Assert.That(updated.AccumulatedCount, Is.EqualTo(10_003));
+            Assert.That(Text(updated.Card), Does.Contain(expected));
+        }, new() { MaximumAccumulatedItems = 3 });
+    }
+
+    [Test]
     public void AccumulatedPreviewFormattingAllocatesLessThanThePreviousBuilder()
     {
         const int retained = 32, eventCount = 100, samples = 1_000;
         var accumulation = new NotificationAccumulation("preview", retained);
         string item = new('X', 256);
-        for (int i = 0; i < eventCount; i++) accumulation.Append(item);
+        accumulation.Append(Enumerable.Repeat(item, retained).ToArray(), eventCount);
 
         string BuildPreviousPreview()
         {

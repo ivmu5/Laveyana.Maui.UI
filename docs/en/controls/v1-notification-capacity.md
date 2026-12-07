@@ -149,10 +149,13 @@ If the old card has expired, is exiting, was evicted, manually dismissed,
 or cleared, a later event needs a new card and obeys normal priority and
 capacity policy. If that admission is refused the method returns false,
 with no pending event history. Ordinary ShowNotification calls and job
-groups are unaffected. Accumulation is UI-thread-owned, not a thread-safe
-event queue or a batch rendering scheduler. Use dispatcher marshaling from
-background threads; for large imports aggregate at the application boundary
-if per-event UI updates become expensive.
+groups are unaffected. Marshal calls from background work to the owning UI thread.
+
+Use `TryAppendNotificationBatch` when one operation adds several items. Pass the
+most recent display lines in order and the full event count. The host refreshes
+the card and expiry once. For example, an import that adds 10,000 tracks can
+supply its last eight names. The preview shows those names and the title counts
+all 10,000 additions. Subsequent single and batch updates can use the same key.
 
 Accumulated cards update their text immediately. Preview formatting writes into
 one output string and normalizes line endings in the contributed item, avoiding
