@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>1.26.12.1</LaveyanaVersion>
+    <LaveyanaVersion>1.26.12.2</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation;navigation;observable;workspace</PackageTags>
-    <PackageReleaseNotes>First stable V1: application scopes, resource coordination and background jobs, generated observable state, collections and entity persistence contracts, adaptive workspace and unified navigation, overlays, notifications, themes and coordinated rendering. See the migration guide and platform limitations in the repository.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add explicit workspace window scope ownership, embedded workspace hosts, and adoption of existing notification hosts while retaining their surface and frame source. Existing Attach and UseNotifications paths remain available. See workspace shutdown and migration documentation for ownership and native acceptance requirements.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
