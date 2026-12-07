@@ -2,6 +2,8 @@
 
 English | [Русский](../../ru/state/v1-persistence-shutdown.md) · [Documentation](../README.md)
 
+If the retention clock fails while a confirmed ticket is being applied, the store uses its last observed timestamp. The normal ticket comparison still protects newer edits.
+
 Every EntityStore counts all current dirty tickets (manual and automatically
 tracked) in DirtyCount. TrackedDirtyCount remains the automatic subset.
 The count is maintained under the same lock as ticket transitions, not by

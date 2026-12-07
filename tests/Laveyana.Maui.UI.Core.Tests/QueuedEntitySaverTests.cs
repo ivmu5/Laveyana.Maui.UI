@@ -8,6 +8,36 @@ namespace Laveyana.Maui.UI.Core.Tests;
 public sealed class QueuedEntitySaverTests
 {
     [Test]
+    public async Task RetentionClockFailureDoesNotResendAnAcknowledgedWrite()
+    {
+        var clock = new InterruptibleRetentionClock();
+        await using var store = new EntityStore<int, Record>(new() { ClosePolicy = UiEntityClosePolicy.Discard }, clock: clock);
+        store.Register(new Record(1));
+        var provider = new MemoryProvider();
+        int writes = 0;
+        provider.Intercept = (batch, _) =>
+        {
+            writes++;
+            var result = provider.Save(batch);
+            clock.Unavailable = true;
+            return Task.FromResult(result);
+        };
+        var saver = new UiQueuedEntitySaver<int, Record, string>(store, provider);
+        Assert.That(store.TryGetDirtyTicket(1, out long ticket), Is.True);
+        Assert.That(saver.TryEnqueue(new(1, 1, ticket, "saved")), Is.True);
+
+        var result = await saver.FlushAsync();
+
+        Assert.That(result.Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(result.Value.Saved.Single().IsCurrent, Is.True);
+        Assert.That(store.TryGetDirtyTicket(1, out _), Is.False);
+        Assert.That(saver.PendingCount, Is.Zero);
+        Assert.That((await saver.FlushAsync()).Value.Saved, Is.Empty);
+        Assert.That(writes, Is.EqualTo(1));
+        Assert.That((await provider.LoadAsync(1, default)).Value!.Snapshot, Is.EqualTo("saved"));
+    }
+
+    [Test]
     public async Task RejectionAndExceptionLeaveTheItemDirtyUntilAConfirmedWrite()
     {
         await using var store = new EntityStore<int, Record>();
@@ -330,6 +360,12 @@ public sealed class QueuedEntitySaverTests
         UiResult<IReadOnlyList<UiEntitySaveAck<int>>>.Success(items);
 
     private sealed record Record(int EntityKey) : IUiEntity<int>;
+
+    private sealed class InterruptibleRetentionClock : TimeProvider
+    {
+        internal bool Unavailable { get; set; }
+        public override long GetTimestamp() => Unavailable ? throw new InvalidOperationException("Clock unavailable.") : 1;
+    }
 
     private sealed class MemoryProvider : IUiEntityPersistenceProvider<int, string>
     {

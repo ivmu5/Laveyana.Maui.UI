@@ -352,11 +352,12 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
     }
 
     /// <summary>Clears the dirty flag only if the confirmed ticket is still current for the entity.</summary>
+    /// <remarks>If the retention clock fails, the acknowledgement uses the last observed timestamp.</remarks>
     public bool MarkSaved(TKey key, long ticket)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ticket);
-        long sample = _clock.GetTimestamp();
+        long sample = SampleRetentionTime();
         lock (_gate)
         {
             EnsureActive();
@@ -619,9 +620,7 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
 
     private void Release(Entry entry)
     {
-        long sample;
-        try { sample = _clock.GetTimestamp(); }
-        catch (Exception) { sample = long.MinValue; } // ObserveTime keeps the last successful sample.
+        long sample = SampleRetentionTime();
         lock (_gate)
         {
             if (_disposed) return;
@@ -630,6 +629,12 @@ public sealed class EntityStore<TKey, TEntity> : IAsyncDisposable where TKey : n
             Retain(entry, entry.Strong!, now);
             Maintain(now);
         }
+    }
+
+    private long SampleRetentionTime()
+    {
+        try { return _clock.GetTimestamp(); }
+        catch (Exception) { return long.MinValue; } // ObserveTime keeps the last successful sample.
     }
 
     private long ObserveTime(long sample) => _lastObservedTime = Math.Max(sample, _lastObservedTime);
