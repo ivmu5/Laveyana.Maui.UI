@@ -1,7 +1,19 @@
 using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.Navigation;
 using Microsoft.Maui.Graphics;
 
 namespace Laveyana.Maui.UI.Overlays;
+
+/// <summary>Controls the geometry of an overlay within its workspace viewport.</summary>
+public enum UiOverlayPlacementMode
+{
+    /// <summary>Center or follow the supplied anchor.</summary>
+    Default,
+    /// <summary>Fill the viewport width and align the measured content to its bottom edge.</summary>
+    BottomSheet,
+    /// <summary>Use a bottom sheet in narrow portrait viewports and default placement otherwise.</summary>
+    AdaptiveBottomSheet,
+}
 
 /// <summary>Controls placement, dismissal, and focus for a workspace overlay.</summary>
 public sealed class UiOverlayOptions
@@ -13,11 +25,25 @@ public sealed class UiOverlayOptions
     /// Mutually exclusive with Anchor. The point is clamped to the current viewport after resizing.</summary>
     public Point? AnchorPoint { get; init; }
 
+    /// <summary>Chooses default, bottom-sheet, or responsive bottom-sheet placement.</summary>
+    public UiOverlayPlacementMode Placement { get; init; }
+
+    /// <summary>Exclusive width threshold in DIPs for adaptive portrait sheets.</summary>
+    public double BottomSheetBreakpoint { get; init; } = 836;
+
+    /// <summary>Minimum space above a bottom sheet, in workspace DIPs.</summary>
+    public double BottomSheetTopInset { get; init; } = 36;
+
     /// <summary>Blocks interaction with the workspace while the overlay is open.</summary>
     public bool IsModal { get; init; }
 
     /// <summary>Allows Back and Escape to dismiss the overlay.</summary>
     public bool DismissOnBack { get; init; } = true;
+
+    /// <summary>Routes Back/Cancel to this exact active managed navigation scope instead of directly closing the session.
+    /// Requires a modal, DismissOnBack=true, and DismissOnOutsideTap=false. The presenter owns closing and rollback.
+    /// A rejected or exhausted scope consumes the input without falling through to another page.</summary>
+    public UiNavigationScope? BackNavigationScope { get; init; }
 
     /// <summary>Dismisses and consumes a tap outside the overlay.</summary>
     public bool DismissOnOutsideTap { get; init; }
