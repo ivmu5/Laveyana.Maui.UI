@@ -46,6 +46,12 @@ public sealed class UiOverlayOptions
     /// <summary>Allows Back and Escape to dismiss the overlay.</summary>
     public bool DismissOnBack { get; init; } = true;
 
+    /// <summary>Allows active user Back/Cancel to dismiss this exact modal confirmation while
+    /// its managed navigation CanLeave callback awaits the result. Requires an ordinary
+    /// modal with DismissOnBack. Has no effect outside a managed departure guard.
+    /// Does not run another navigation operation or grant permission to leave.</summary>
+    public bool DismissWhileNavigationPending { get; init; }
+
     /// <summary>Routes Back/Cancel to this exact active managed navigation scope instead of directly closing the session.
     /// Requires a modal, DismissOnBack=true, and DismissOnOutsideTap=false. The presenter owns closing and rollback.
     /// A rejected or exhausted scope consumes the input without falling through to another page.</summary>

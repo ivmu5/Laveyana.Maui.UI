@@ -131,6 +131,10 @@ public sealed class UiOverlayHost
             options.BottomSheetBreakpoint <= 0 || !double.IsFinite(options.BottomSheetTopInset) ||
             options.BottomSheetTopInset < 0)
             throw new ArgumentException("Invalid overlay placement settings.", nameof(options));
+        if (options.DismissWhileNavigationPending &&
+            (!options.IsModal || !options.DismissOnBack || options.BackNavigationScope is not null ||
+                options.PointerCaptureOwner is not null))
+            throw new ArgumentException("Pending navigation dismissal requires an ordinary dismissible modal.", nameof(options));
         if (options.BackNavigationScope is { } backScope &&
             (!options.IsModal || !options.DismissOnBack || options.DismissOnOutsideTap ||
                 !Router.OwnsManagedScope(backScope)))
@@ -197,7 +201,12 @@ public sealed class UiOverlayHost
             EndChange(false);
             _anchorPathsChanged = true;
             RefreshPlacement();
-            if (!session.Completion.IsCompleted) _setAppearance(entry.Frame, true);
+            if (!session.Completion.IsCompleted)
+            {
+                _setAppearance(entry.Frame, true);
+                if (options.DismissWhileNavigationPending && !session.Completion.IsCompleted)
+                    Router.RegisterGuardDismissal(() => DismissPendingGuard(entry));
+            }
             return session;
         }
         catch (Exception failure)
@@ -305,6 +314,16 @@ public sealed class UiOverlayHost
         var failure = CloseFrom(_entries.Count - 1, UiOverlayCloseReason.Back, restoreFocus: true);
         return ValueTask.FromResult(failure is null ? new UiInputOutcome(UiInputStatus.Handled)
             : new UiInputOutcome(UiInputStatus.Failed, LastError));
+    }
+
+    private UiInputOutcome DismissPendingGuard(Entry expected)
+    {
+        // This narrow callback deliberately does not route any other target,
+        // restore a different modal or call the navigation service again.
+        if (_disposed || _faulted || _changing || !ReferenceEquals(Top, expected) ||
+            expected.Session.Completion.IsCompleted) return new(UiInputStatus.Cancelled);
+        var failure = CloseFrom(_entries.Count - 1, UiOverlayCloseReason.Back, restoreFocus: true);
+        return failure is null ? new(UiInputStatus.Handled) : new(UiInputStatus.Failed, LastError);
     }
 
     private Exception? CloseFrom(int index, UiOverlayCloseReason reason, bool restoreFocus)
