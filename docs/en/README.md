@@ -54,4 +54,5 @@ Start with the platform and integration guides. Use the topic folders for API co
 
 - [V1 starting baseline](history/v1-baseline.md)
 - [V1 audit findings and measurements](history/v1-audit.md)
+- [1.26.12.2 audit and measurements](history/v1.26.12.2-audit.md)
 - [Early build and release verification](history/verification.md)
