@@ -60,6 +60,9 @@ public sealed class UiNavigationService : IAsyncDisposable
     private bool _pumping, _executing, _closing, _ready;
     private Task? _shutdown;
     private long _order;
+    // A reservation belongs to the executing command, not to the current
+    // visual tree. Keep its tombstone until that command actually finishes.
+    private GuardDismissal? _guardDismissal;
 
     /// <summary>Attaches the window's existing input adapter and takes ownership of a fresh root scope.</summary>
     public UiNavigationService(UiInputRouter input, UiNavigationScope root, UiNavigationServiceOptions? options = null,
@@ -176,8 +179,94 @@ public sealed class UiNavigationService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(command);
         Validate(command);
+        if (!InCommand && !UiNavigationScope.InCallback &&
+            command.Target.Mode == UiNavigationTargetMode.Active &&
+            command.Source != UiInputSource.Programmatic &&
+            command.Action is (UiInputAction.Back or UiInputAction.Cancel))
+        {
+            GuardDismissal? dismissal;
+            lock (_gate) dismissal = _guardDismissal;
+            if (dismissal is not null)
+                return DismissGuardAsync(dismissal, cancellationToken);
+        }
         return Submit(token => ExecuteCommandCoreAsync(command, token), cancellationToken,
             command.Action == UiInputAction.Navigate ? command.Target : null);
+    }
+
+    // Only the actual CanLeave callback may opt in. Never grant a general
+    // reentrant navigation permit to a presenter, scope or input target.
+    internal IDisposable? BeginDepartureGuard()
+    {
+        if (Current.Value is not { } frame || !ReferenceEquals(frame.Service, this)) return null;
+        lock (_gate)
+        {
+            if (_closing || frame.Guard is not null) return null;
+            return frame.Guard = new DepartureGuard(this, frame);
+        }
+    }
+
+    internal void RegisterGuardDismissal(Func<UiInputOutcome> dismiss)
+    {
+        VerifyOwner();
+        if (Current.Value is not { } frame || !ReferenceEquals(frame.Service, this)) return;
+        lock (_gate)
+        {
+            if (_closing || frame.Guard is not { } guard) return;
+            if (_guardDismissal is { } previous) previous.Dismiss = null;
+            _guardDismissal = new(frame, guard, dismiss);
+        }
+    }
+
+    private async Task<UiNavigationOutcome> DismissGuardAsync(GuardDismissal reservation, CancellationToken token)
+    {
+        var result = new UiInputOutcome(UiInputStatus.Cancelled);
+        try
+        {
+            await Input.Owner.InvokeAsync(() =>
+            {
+                Func<UiInputOutcome>? dismiss;
+                lock (_gate)
+                {
+                    if (_closing || _ownerToken.IsCancellationRequested || token.IsCancellationRequested ||
+                        !ReferenceEquals(_guardDismissal, reservation) || !reservation.Frame.Active ||
+                        reservation.Frame.CallerToken.IsCancellationRequested ||
+                        !ReferenceEquals(reservation.Frame.Guard, reservation.Guard)) return;
+                    dismiss = reservation.Dismiss;
+                    // Consume at most one attempt. Repeated inputs captured
+                    // during this guard cannot leak into the history queue.
+                    reservation.Dismiss = null;
+                }
+                if (dismiss is not null) result = dismiss();
+            }, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception failure)
+        {
+            result = new(UiInputStatus.Failed, new("navigation.guard.dismiss",
+                string.IsNullOrWhiteSpace(failure.Message) ? "Confirmation dismissal failed." : failure.Message));
+        }
+        return FromInput(result, Root, relative: true);
+    }
+
+    private sealed class DepartureGuard(UiNavigationService service, CommandFrame frame) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (service._gate)
+            {
+                if (!ReferenceEquals(frame.Guard, this)) return;
+                frame.Guard = null;
+                if (service._guardDismissal is { } reservation && ReferenceEquals(reservation.Guard, this))
+                    reservation.Dismiss = null;
+            }
+        }
+    }
+
+    private sealed class GuardDismissal(CommandFrame frame, DepartureGuard guard, Func<UiInputOutcome> dismiss)
+    {
+        internal CommandFrame Frame { get; } = frame;
+        internal DepartureGuard Guard { get; } = guard;
+        internal Func<UiInputOutcome>? Dismiss = dismiss;
     }
 
     internal async ValueTask<UiInputOutcome> RouteInputAsync(UiInputRequest input, CancellationToken cancellationToken)
@@ -479,7 +568,15 @@ public sealed class UiNavigationService : IAsyncDisposable
         }
         finally
         {
-            frame.Close();
+            lock (_gate)
+            {
+                if (_guardDismissal is { } reservation && ReferenceEquals(reservation.Frame, frame))
+                {
+                    reservation.Dismiss = null;
+                    _guardDismissal = null;
+                }
+                frame.Close();
+            }
             Current.Value = previous;
         }
     }
@@ -573,7 +670,8 @@ public sealed class UiNavigationService : IAsyncDisposable
         internal bool Active => Service is not null;
         internal CancellationToken CallerToken = callerToken;
         internal Node[] Path = [];
-        internal void Close() { Volatile.Write(ref _owner, null); CallerToken = default; Path = []; }
+        internal DepartureGuard? Guard;
+        internal void Close() { Volatile.Write(ref _owner, null); CallerToken = default; Path = []; Guard = null; }
     }
 
     private sealed class Pending(Func<CancellationToken, Task<UiNavigationOutcome>> execute, CancellationToken token,
