@@ -39,3 +39,7 @@ The 1.26.12.2 source adds three optional APIs. Check actual NuGet availability b
 - `UiWorkspaceWindow.AdoptNotifications` transfers an existing host without recreating cards or changing its display clock and surface.
 
 Existing `Attach` and `UseNotifications` entry points remain available. An application adopting a scope must join its own work before awaiting workspace disposal and then release its parent scope. Do not separately dispose transferred resources. See [workspace shutdown](../workspace/v1-workspace-shutdown.md) for precise lifetime rules. Compilation and package verification do not establish native focus, resize, input or rendering parity.
+
+## Stabilization in 1.26.12.3
+
+This version incorporates the six code fixes from the [ten-pass audit of 1.26.12.2](../history/v1.26.12.2-audit.md). Existing public signatures remain unchanged. Upgrade the shared package and both applicable platform adapters together, after verifying the package is available. The second attachment of an already claimed window scope is now rejected; allocate one scope per workspace. Notification attachment failure rolls back attached visuals, and nested external frame ticks are ignored. Input routing keeps a stable ordered snapshot until registrations change. A successful save acknowledgement is accepted even if the optional retention clock fails. Numeric accessibility descriptions follow the UI culture (Russian or English fallback). Native focus, gestures, display timing and device performance still require the documented acceptance checks.

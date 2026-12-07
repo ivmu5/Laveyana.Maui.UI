@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>1.26.12.2</LaveyanaVersion>
+    <LaveyanaVersion>1.26.12.3</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation;navigation;observable;workspace</PackageTags>
-    <PackageReleaseNotes>Add explicit workspace window scope ownership, embedded workspace hosts, and adoption of existing notification hosts while retaining their surface and frame source. Existing Attach and UseNotifications paths remain available. See workspace shutdown and migration documentation for ownership and native acceptance requirements.</PackageReleaseNotes>
+    <PackageReleaseNotes>V1 stabilization audit: enforce exclusive workspace scope ownership, roll back failed notification attachment, isolate motion failures and nested frame ticks, reuse ordered input routing snapshots, preserve persistence acknowledgements when the retention clock fails, and localize numeric input accessibility descriptions. Public API signatures are preserved. See the 1.26.12.2 audit report for tests, measurements and remaining native acceptance checks.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
