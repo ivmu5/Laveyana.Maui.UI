@@ -13,6 +13,15 @@ public sealed partial class UiNotificationHost : IDisposable
     private readonly Grid _host;
     private readonly Func<double> _topInset;
     private bool _disposed, _suspended;
+    private bool _workspaceOwned;
+    internal Grid Surface => _host;
+
+    internal void TransferToWorkspace()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_workspaceOwned) throw new InvalidOperationException("The notification host already belongs to a workspace.");
+        _workspaceOwned = true;
+    }
     private double _effectiveTopInset;
     private UiJobNotificationAdapter? _jobs;
     private long _rejected, _evicted, _progressFrames;

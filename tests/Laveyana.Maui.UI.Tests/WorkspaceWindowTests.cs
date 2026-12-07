@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI.Core;
+using Laveyana.Maui.UI.Notifications;
 using Laveyana.Maui.UI.Windowing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
@@ -190,6 +191,76 @@ public sealed class WorkspaceWindowTests
         host.Content = null;
         await using var workspace = factory.AttachOwnedIn(window, scope, host, dispatcher);
         Assert.That(host.Content, Is.SameAs(workspace.Root));
+    }
+
+    [Test]
+    public async Task AdoptedNotificationsKeepTheirSurfaceClockAndWorkspaceLifetime()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        await using var scope = application.CreateChild(UiScopeKind.Window);
+        await using var sibling = application.CreateChild(UiScopeKind.Window);
+        var shell = new Grid();
+        var outlet = new ContentView();
+        var otherOutlet = new ContentView();
+        shell.Children.Add(outlet);
+        shell.Children.Add(otherOutlet);
+        var page = new ContentPage { Content = shell };
+        var window = new Window(page);
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => new Label())
+            .Fallback("main", profile => profile.Place(new(Editor))).Build();
+        var factory = new UiWorkspaceFactory(definition);
+        int changes = 0, finished = 0;
+        using var host = new UiNotificationHost(shell, new() { SplitNotificationFlow = true }, null, () => changes++);
+        host.SetNotificationTimeouts(11, 12);
+        var surfaces = shell.Children.OfType<ScrollView>().ToArray();
+        host.AnimateMotion(shell, "test", 100, Easing.Linear, _ => { }, () => finished++);
+        await using var workspace = factory.AttachOwnedIn(window, scope, outlet, new InlineDispatcher());
+        await using var other = factory.AttachOwnedIn(window, sibling, otherOutlet, new InlineDispatcher());
+        Assert.That(workspace.AdoptNotifications(host), Is.SameAs(host));
+        Assert.That(workspace.AdoptNotifications(host), Is.SameAs(host));
+        Assert.That(workspace.UseNotifications(), Is.SameAs(host));
+        Assert.Throws<InvalidOperationException>(() => other.AdoptNotifications(host));
+        Assert.That(workspace.Resize(Viewport(800, 600)).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(workspace.SetPage(new UiWorkspacePageOptions().ConfigureLayout(layout => layout.CompactRailInset(80))).Status, Is.EqualTo(UiResultStatus.Succeeded));
+        Assert.That(shell.Children.OfType<ScrollView>().ToArray(), Is.EqualTo(surfaces));
+        Assert.That(host.PinnedNotificationSeconds, Is.EqualTo(11));
+        Assert.That(host.TransientNotificationSeconds, Is.EqualTo(12));
+        Assert.That(host.NeedsDisplayFrames, Is.True);
+        host.AdvanceDisplayFrame(1);
+        host.AdvanceDisplayFrame(1.2);
+        Assert.That(finished, Is.EqualTo(1));
+        Assert.That(changes, Is.EqualTo(2));
+        await workspace.DisposeAsync();
+        Assert.That(page.Content, Is.SameAs(shell));
+        Assert.That(shell.Children.OfType<ScrollView>(), Is.Empty);
+        Assert.That(otherOutlet.Content, Is.SameAs(other.Root));
+        Assert.Throws<ObjectDisposedException>(() => host.ShowNotification("Closed", ""));
+    }
+
+    [Test]
+    public async Task AdoptNotificationsRejectsForeignDisposedAndConflictingHosts()
+    {
+        await using var services = Host();
+        await using var application = services.GetRequiredService<UiScopeFactory>().CreateApplication();
+        await using var scope = application.CreateChild(UiScopeKind.Window);
+        var shell = new Grid();
+        var outlet = new ContentView();
+        shell.Children.Add(outlet);
+        var window = new Window(new ContentPage { Content = shell });
+        var definition = new UiWorkspaceBuilder().View(Editor, _ => new Label())
+            .Fallback("main", profile => profile.Place(new(Editor))).Build();
+        await using var workspace = new UiWorkspaceFactory(definition).AttachOwnedIn(window, scope, outlet, new InlineDispatcher());
+        using var foreign = new UiNotificationHost(new Grid());
+        using var disposed = new UiNotificationHost(shell);
+        disposed.Dispose();
+        Assert.Throws<ArgumentException>(() => workspace.AdoptNotifications(foreign));
+        Assert.Throws<ObjectDisposedException>(() => workspace.AdoptNotifications(disposed));
+        using var first = new UiNotificationHost(shell);
+        using var second = new UiNotificationHost(shell);
+        Assert.That(workspace.AdoptNotifications(first), Is.SameAs(first));
+        Assert.Throws<InvalidOperationException>(() => workspace.AdoptNotifications(second));
+        Assert.That(workspace.UseNotifications(), Is.SameAs(first));
     }
 
     [Test]

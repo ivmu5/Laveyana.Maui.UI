@@ -274,6 +274,7 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
         var host = frameDemand is null ? new UiNotificationHost(surface, style, topInset)
             : new UiNotificationHost(surface, style, topInset, frameDemand);
         host.SetCompactRailInset(CurrentLayout?.Plan.CompactRailInset ?? 12);
+        host.TransferToWorkspace();
         _layout.AttachSurface(surface, UiWorkspaceLayer.Overlay, 1);
         _notificationSurface = surface;
         _notifications = host;
@@ -285,6 +286,36 @@ public sealed class UiWorkspaceWindow : IAsyncDisposable
             host.SetReducedMotion(animations.ReducesMotion);
             host.PauseDisplayFrames(!animations.Visibility.CanRender);
         }
+        return host;
+    }
+
+    /// <summary>Transfers an existing notification host in this window's visual shell to the workspace.</summary>
+    /// <remarks>
+    /// The host keeps its original surface, cards, style, settings and clock. The workspace
+    /// owns its lifetime and updates the compact rail inset on layout commits. It does not
+    /// take ownership of the surrounding shell or change the host's frame source.
+    /// The caller must stop using the host after workspace shutdown and must not dispose it independently.
+    /// </remarks>
+    public UiNotificationHost AdoptNotifications(UiNotificationHost host)
+    {
+        VerifyAccess();
+        ArgumentNullException.ThrowIfNull(host);
+        if (ReferenceEquals(_notifications, host)) return host;
+        if (_notifications is not null)
+            throw new InvalidOperationException("The workspace already owns a notification host.");
+        Element? ancestor = host.Surface;
+        while (ancestor is not null && !ReferenceEquals(ancestor, _page)) ancestor = ancestor.Parent;
+        if (ancestor is null)
+            throw new ArgumentException("The notification surface must belong to the workspace window's page.", nameof(host));
+
+        host.TransferToWorkspace();
+        _notifications = host;
+        // The layout is already committed. A presentation failure cannot undo the transfer.
+        try
+        {
+            if (CurrentLayout is { } layout) host.SetCompactRailInset(layout.Plan.CompactRailInset);
+        }
+        catch (Exception failure) { ReportPostCommit(failure); }
         return host;
     }
 
