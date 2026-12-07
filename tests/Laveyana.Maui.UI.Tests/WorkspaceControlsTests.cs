@@ -12,6 +12,25 @@ namespace Laveyana.Maui.UI.Tests;
 [TestFixture]
 public sealed class WorkspaceControlsTests
 {
+    [TestCase("en-US", "Level", "", "Level. From -10 to 10", "Reset Level", "Level")]
+    [TestCase("ru-RU", "Уровень", "дБ", "Уровень, дБ. От -10 до 10", "Сбросить: Уровень", "Уровень, дБ")]
+    [TestCase("fr-FR", "Level", "dB", "Level, dB. From -10 to 10", "Reset Level", "Level, dB")]
+    public void NumberInputNamesItsControlsInTheUiCulture(string locale, string title, string unit,
+        string entryDescription, string resetDescription, string sliderDescription)
+    {
+        var savedCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(locale);
+            var input = new UiNumberInput(title, unit, new(-10, 10, 0));
+
+            Assert.That(SemanticProperties.GetDescription(input.Children.OfType<Entry>().Single()), Is.EqualTo(entryDescription));
+            Assert.That(SemanticProperties.GetDescription(input.Children.OfType<Button>().Single()), Is.EqualTo(resetDescription));
+            Assert.That(SemanticProperties.GetDescription(input.Children.OfType<Slider>().Single()), Is.EqualTo(sliderDescription));
+        }
+        finally { CultureInfo.CurrentUICulture = savedCulture; }
+    }
+
     [TestCase(10, 100, 25)]
     [TestCase(-100, -10, -25)]
     [TestCase(.04, .06, .06)]
