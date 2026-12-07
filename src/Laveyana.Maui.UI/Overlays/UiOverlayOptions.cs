@@ -56,6 +56,17 @@ public sealed class UiOverlayOptions
 
     /// <summary>Focuses a specific element inside the overlay when it opens.</summary>
     public VisualElement? InitialFocus { get; init; }
+
+    /// <summary>Optional visual-only exit duration in seconds (0 through 1; default 0).
+    /// Requires a host exit-frame consumer. Only an ordinary, last, cleanly closed overlay
+    /// can animate; navigation-owned and captured-pointer sessions close immediately.</summary>
+    public double ExitFadeSeconds { get; init; }
+
+    /// <summary>Optionally creates an independent, unattached decorative representation of
+    /// the closed card. Called on the owner after successful detachment, before completion.
+    /// Must not return the original content, interactive controls, or reuse its live state.
+    /// No visual factory is needed to fade the modal scrim alone.</summary>
+    public Func<View?>? ExitVisualFactory { get; init; }
 }
 
 /// <summary>An action displayed as a keyboard-accessible button in a context menu.</summary>
