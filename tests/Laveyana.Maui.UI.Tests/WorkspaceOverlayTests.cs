@@ -83,6 +83,7 @@ public sealed class WorkspaceOverlayTests
         })]);
         var frame = overlays.OverlayLayer.Children.OfType<Grid>().Single();
         var border = (Border)frame.Children[0];
+        Assert.That(border.MaximumWidthRequest, Is.EqualTo(320));
         var buttons = (VerticalStackLayout)((ScrollView)border.Content!).Content;
         var selected = (IButton)buttons.Children[0];
         selected.Clicked();
