@@ -203,6 +203,7 @@ public sealed class UiWindowsChrome : IDisposable
         NativeCanvas.SetZIndex(_caption, 1000);
         root.Children.Add(_caption);
 
+        _root.Loaded += OnNativeRootLoaded;
         _drag.Loaded += OnDragLoaded;
         _drag.SizeChanged += OnLayoutChanged;
         _captionContent.SizeChanged += OnLayoutChanged;
@@ -417,7 +418,7 @@ public sealed class UiWindowsChrome : IDisposable
 
     private void OnAppChanged(AppWindow sender, AppWindowChangedEventArgs e)
     {
-        if (e.DidPresenterChange) QueueCaptionReconciliation();
+        if (e.DidPresenterChange || e.DidSizeChange) QueueCaptionReconciliation();
         if (e.DidPresenterChange || e.DidSizeChange) UpdateLayout();
     }
     // WinUI/MAUI may apply their final title-bar settings after a Loaded or
@@ -443,7 +444,13 @@ public sealed class UiWindowsChrome : IDisposable
             });
     }
 
-    private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs e) => UpdateLayout();
+    private void OnNativeRootLoaded(object sender, RoutedEventArgs e) => QueueCaptionReconciliation();
+
+    private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs e)
+    {
+        QueueCaptionReconciliation();
+        UpdateLayout();
+    }
     private void OnLayoutChanged(object sender, SizeChangedEventArgs args) => QueueRegions();
 
     private void UpdateLayout()
@@ -548,6 +555,7 @@ public sealed class UiWindowsChrome : IDisposable
         _native.Closed -= OnClosed;
         _app.Changed -= OnAppChanged;
         if (_xamlRoot is not null) _xamlRoot.Changed -= OnRootChanged;
+        _root.Loaded -= OnNativeRootLoaded;
         _drag.Loaded -= OnDragLoaded;
         _drag.SizeChanged -= OnLayoutChanged;
         _captionContent.SizeChanged -= OnLayoutChanged;
