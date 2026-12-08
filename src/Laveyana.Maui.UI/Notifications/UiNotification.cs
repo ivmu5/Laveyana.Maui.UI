@@ -53,7 +53,8 @@ public sealed class UiNotification
     internal bool NeedsProgressAnimation => !_owner.ReducesMotion && !Removed && !Removing && IsRunning && _hasProgress;
     private static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     private readonly VerticalStackLayout _actions = new() { Spacing = 4 };
-    private UiNotificationAction[]? _boundActions = [];
+    private (UiNotificationAction Action, Button Button)[] _boundActions = [];
+    private EventHandler? _onActionClicked;
     private readonly Button _dismiss;
     private readonly Button _collapse;
     private readonly Grid _details = new() { IsClippedToBounds = true };
@@ -499,7 +500,8 @@ public sealed class UiNotification
     public void Complete(string title, string message, IReadOnlyList<UiNotificationAction>? actions, bool retain,
         UiNotificationOutcome outcome)
     {
-        if (Removed || !IsRunning) return;
+        if (IsDismissed || !IsRunning) return;
+        if (!SetActions(actions ?? []) || !IsRunning) return;
         IsRunning = false;
         _waiting = false;
         Retained = UiNotificationFlowPolicy.RetainResult(_owner.SplitFlow, WasOperation, retain);
@@ -514,7 +516,6 @@ public sealed class UiNotification
         _ringDrawing.Active = false;
         _ring.Invalidate();
         _dismiss.IsVisible = true;
-        SetActions(actions ?? []);
         RefreshMiniLabel();
         if (Retained)
         {
@@ -534,32 +535,61 @@ public sealed class UiNotification
         _owner.NotificationCompleted(this);
     }
 
-    private void SetActions(IReadOnlyList<UiNotificationAction> actions)
+    private bool SetActions(IReadOnlyList<UiNotificationAction> actions)
     {
-        if (_boundActions is { } current && current.Length == actions.Count)
+        int generation = ++_actionGeneration;
+        var current = _boundActions;
+        if (current.Length == actions.Count)
         {
             int i = 0;
-            while (i < current.Length && current[i] == actions[i]) i++;
-            if (i == current.Length) return;
+            while (i < current.Length && current[i].Action == actions[i]) i++;
+            if (i == current.Length) return true;
         }
-        RebuildActions(actions);
+        return RebuildActions(actions, generation);
     }
 
-    private void RebuildActions(IReadOnlyList<UiNotificationAction> actions)
+    private bool RebuildActions(IReadOnlyList<UiNotificationAction> actions, int generation)
     {
-        // Snapshot mutable caller lists and allocate click closures only on changes.
+        // Build before replacing existing actions so a style factory failure leaves the card usable.
         var snapshot = actions.ToArray();
-        _boundActions = null;
-        int generation = ++_actionGeneration;
-        _actions.Children.Clear();
-        foreach (var action in snapshot)
+        var replacement = new (UiNotificationAction Action, Button Button)[snapshot.Length];
+        for (int i = 0; i < snapshot.Length; i++)
         {
+            var action = snapshot[i];
             var button = _owner.Style.Button(action.Text);
             CompactButton(button);
             button.LineBreakMode = LineBreakMode.WordWrap;
-            button.Clicked += (_, _) => { if (!Removed && !Removing && generation == _actionGeneration) action.Invoke(); };
+            if (IsDismissed || generation != _actionGeneration) return false;
+            replacement[i] = (action, button);
+        }
+
+        if (IsDismissed || generation != _actionGeneration) return false;
+        ReleaseActions();
+        _boundActions = replacement;
+        foreach (var (_, button) in replacement)
+        {
+            button.Clicked += _onActionClicked ??= OnActionClicked;
             _actions.Children.Add(button);
         }
-        _boundActions = snapshot;
+        return !IsDismissed && generation == _actionGeneration;
+    }
+
+    internal void ReleaseActions()
+    {
+        foreach (var (_, button) in _boundActions)
+            button.Clicked -= _onActionClicked;
+        _boundActions = [];
+        _actions.Children.Clear();
+    }
+
+    private void OnActionClicked(object? sender, EventArgs args)
+    {
+        if (IsDismissed) return;
+        foreach (var (action, button) in _boundActions)
+        {
+            if (!ReferenceEquals(button, sender)) continue;
+            action.Invoke();
+            return;
+        }
     }
 }

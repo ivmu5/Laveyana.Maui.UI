@@ -55,6 +55,65 @@ public sealed class JobNotificationTests
     }
 
     [Test]
+    public void ReordersAndShrinksMutableActionsAndReleasesButtonsWhenCleared()
+    {
+        WithHost((root, host, _) =>
+        {
+            host.SetReducedMotion(true);
+            var card = host.ShowNotification("Import", "Running", running: true);
+            var invoked = new List<string>();
+            var actions = new List<UiNotificationAction>
+            {
+                new("Pause import", () => invoked.Add("pause")),
+                new("Cancel import", () => invoked.Add("cancel"))
+            };
+            card.Update("Running", .5, actions);
+            var oldButtons = Descendants<Button>(card.Card).Where(button => button.Text.EndsWith("import", StringComparison.Ordinal)).ToArray();
+            actions.Reverse();
+            card.Update("Running", .5, actions);
+            var reversed = Descendants<Button>(card.Card).Where(button => button.Text.EndsWith("import", StringComparison.Ordinal)).ToArray();
+            Assert.That(reversed.Select(button => button.Text), Is.EqualTo(new[] { "Cancel import", "Pause import" }));
+            foreach (var button in oldButtons) ((IButton)button).Clicked();
+            ((IButton)reversed[0]).Clicked();
+            actions.RemoveAt(0);
+            card.Update("Running", .5, actions);
+            var survivor = Descendants<Button>(card.Card).Single(button => button.Text == "Pause import");
+            host.ClearNotifications();
+            ((IButton)survivor).Clicked();
+            Assert.That(Descendants<Button>(card.Card).Any(button => button.Text == "Pause import"), Is.False);
+            Assert.That(invoked, Is.EqualTo(new[] { "cancel" }));
+        });
+    }
+
+    [Test]
+    public void FailedCompletionActionFactoryPreservesRunningActionsAndCanBeRetried()
+    {
+        bool fail = true;
+        var style = new UiNotificationStyle
+        {
+            Button = text => text == "Open log" && fail
+                ? throw new InvalidOperationException("Action style unavailable.")
+                : new Button { Text = text }
+        };
+        WithHost((root, host, _) =>
+        {
+            host.SetReducedMotion(true);
+            var card = host.ShowNotification("Import", "Running", running: true);
+            int calls = 0;
+            card.Update("Running", .5, [new("Cancel import", () => calls++)]);
+            UiNotificationAction[] result = [new("Open log", () => calls += 10)];
+            Assert.Throws<InvalidOperationException>(() => card.Complete("Done", "Saved", result));
+            Assert.That(card.IsRunning, Is.True);
+            Click(root, "Cancel import");
+            fail = false;
+            card.Complete("Done", "Saved", result);
+            Click(root, "Open log");
+            Assert.That(calls, Is.EqualTo(11));
+            Assert.That(host.GetUsage().Running, Is.Zero);
+        }, style: style);
+    }
+
+    [Test]
     public void SamplesOneCardPerJobAndCompletesACompactedJobInPlace()
     {
         WithHost((root, host, dispatcher) =>
@@ -529,7 +588,8 @@ public sealed class JobNotificationTests
         }, new() { MaximumTransient = 1 });
     }
 
-    private static void WithHost(Action<Grid, UiNotificationHost, ManualDispatcher> exercise, UiNotificationPolicy? policy = null)
+    private static void WithHost(Action<Grid, UiNotificationHost, ManualDispatcher> exercise,
+        UiNotificationPolicy? policy = null, UiNotificationStyle? style = null)
     {
         var previous = DispatcherProvider.Current;
         var dispatcher = new ManualDispatcher();
@@ -537,7 +597,7 @@ public sealed class JobNotificationTests
         try
         {
             var root = new Grid();
-            using var host = new UiNotificationHost(root, new() { SplitNotificationFlow = true, Policy = policy ?? new() }, null, () => { });
+            using var host = new UiNotificationHost(root, style ?? new() { SplitNotificationFlow = true, Policy = policy ?? new() }, null, () => { });
             exercise(root, host, dispatcher);
         }
         finally { DispatcherProvider.SetCurrent(previous); }
