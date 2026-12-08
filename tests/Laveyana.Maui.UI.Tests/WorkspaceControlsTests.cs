@@ -2,6 +2,7 @@ using System.Globalization;
 using Laveyana.Maui.UI.Controls;
 using Laveyana.Maui.UI.Design;
 using Laveyana.Maui.UI.Navigation;
+using Laveyana.Maui.UI.Settings;
 using Laveyana.Maui.UI.Themes;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Dispatching;
@@ -12,6 +13,33 @@ namespace Laveyana.Maui.UI.Tests;
 [TestFixture]
 public sealed class WorkspaceControlsTests
 {
+    [Test]
+    public void FailedSettingsSectionFactoryLeavesSelectionIntactAndCanBeRetried()
+    {
+        var first = new ContentView();
+        var second = new ContentView();
+        bool fail = true;
+        var panel = new UiSettingsPanel().Section("First", () => first).Section("Second", () =>
+            fail ? throw new InvalidOperationException("Section is unavailable.") : second);
+        var host = ((VerticalStackLayout)panel.Content).Children.OfType<ContentView>().Single();
+        var changes = new List<int>();
+        panel.SectionChanged += (_, index) => changes.Add(index);
+
+        Assert.Throws<InvalidOperationException>(() => panel.Show(1));
+        Assert.That(panel.SelectedSection, Is.Zero);
+        Assert.That(host.Content, Is.SameAs(first));
+        Assert.That(changes, Is.Empty);
+
+        fail = false;
+        panel.Show(1);
+        Assert.That(panel.SelectedSection, Is.EqualTo(1));
+        Assert.That(host.Content, Is.SameAs(second));
+        panel.Show(0);
+        panel.Show(1);
+        Assert.That(host.Content, Is.SameAs(second));
+        Assert.That(changes, Is.EqualTo(new[] { 1, 0, 1 }));
+    }
+
     [TestCase("en-US", "Level", "", "Level. From -10 to 10", "Reset Level", "Level")]
     [TestCase("ru-RU", "Уровень", "дБ", "Уровень, дБ. От -10 до 10", "Сбросить: Уровень", "Уровень, дБ")]
     [TestCase("fr-FR", "Level", "dB", "Level, dB. From -10 to 10", "Reset Level", "Level, dB")]
