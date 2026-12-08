@@ -3,6 +3,7 @@ using Laveyana.Maui.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using NativePoint = global::Windows.Foundation.Point;
+using NativePointer = Microsoft.UI.Xaml.Input.Pointer;
 
 namespace Laveyana.Maui.UI.Windows.Input;
 
@@ -13,39 +14,47 @@ public static class UiWindowsSwipe
     public static UiSwipeRow CreateRow()
     {
         var row = new UiSwipeRow(usePanGesture: false);
-        uint? pointer = null;
+        NativePointer? pointer = null;
+        UIElement? captureOwner = null;
         NativePoint start = default;
-        bool captured = false;
 
-        void Cancel()
+        void ReleaseCapture(object? sender, EventArgs e)
         {
-            captured = false;
+            var owner = captureOwner;
+            var captured = pointer;
+            captureOwner = null;
             pointer = null;
-            row.Cancel();
+            if (owner is not null && captured is not null) owner.ReleasePointerCapture(captured);
         }
 
         void Press(object sender, PointerRoutedEventArgs args)
         {
-            if (pointer is not null || !row.CanSwipe) return;
+            if (pointer is not null) return;
             var point = args.GetCurrentPoint(null);
             if (!point.Properties.IsLeftButtonPressed && args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
-            pointer = args.Pointer.PointerId;
+            row.Begin();
+            if (!row.IsTracking) return;
+            pointer = args.Pointer;
             start = point.Position;
         }
 
         void Move(object sender, PointerRoutedEventArgs args)
         {
-            if (sender is not UIElement native || pointer != args.Pointer.PointerId) return;
+            if (sender is not UIElement native || pointer?.PointerId != args.Pointer.PointerId) return;
             var point = args.GetCurrentPoint(null);
             double x = point.Position.X - start.X, y = point.Position.Y - start.Y;
-            if (!captured)
+            if (captureOwner is null)
             {
                 var axis = UiSwipeMath.Classify(x, y, 12);
-                if (axis == UiTouchAxis.Vertical) { Cancel(); return; }
+                if (axis == UiTouchAxis.Vertical) { row.Cancel(); return; }
                 if (axis != UiTouchAxis.Horizontal) return;
-                if (!row.CanSwipe || !native.CapturePointer(args.Pointer)) { Cancel(); return; }
-                captured = true;
-                row.Begin();
+                if (!native.CapturePointer(args.Pointer)) { row.Cancel(); return; }
+                if (pointer?.PointerId != args.Pointer.PointerId)
+                {
+                    native.ReleasePointerCapture(args.Pointer);
+                    return;
+                }
+                captureOwner = native;
             }
             row.Update(x, y);
             args.Handled = true;
@@ -53,50 +62,59 @@ public static class UiWindowsSwipe
 
         void Release(object sender, PointerRoutedEventArgs args)
         {
-            if (sender is not UIElement native || pointer != args.Pointer.PointerId) return;
-            bool commit = captured;
-            captured = false;
-            pointer = null;
-            if (!commit) return;
-            var point = args.GetCurrentPoint(null).Position;
-            row.Update(point.X - start.X, point.Y - start.Y);
-            native.ReleasePointerCapture(args.Pointer);
+            if (pointer?.PointerId != args.Pointer.PointerId) return;
+            var point = args.GetCurrentPoint(null);
+            if (args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse && point.Properties.IsLeftButtonPressed) return;
+            if (captureOwner is null) { row.Cancel(); return; }
             args.Handled = true;
+            row.Update(point.Position.X - start.X, point.Position.Y - start.Y);
             row.Complete();
         }
 
         void Lost(object sender, PointerRoutedEventArgs args)
         {
-            if (pointer == args.Pointer.PointerId) Cancel();
+            if (captureOwner is null || pointer?.PointerId != args.Pointer.PointerId) return;
+            captureOwner = null;
+            row.Cancel();
+        }
+
+        void Cancelled(object sender, PointerRoutedEventArgs args)
+        {
+            if (pointer?.PointerId == args.Pointer.PointerId) row.Cancel();
         }
 
         void Exit(object sender, PointerRoutedEventArgs args)
         {
-            if (!captured && pointer == args.Pointer.PointerId) Cancel();
+            if (captureOwner is not null || pointer?.PointerId != args.Pointer.PointerId) return;
+            if (sender is FrameworkElement element)
+            {
+                var p = args.GetCurrentPoint(element).Position;
+                if (p.X >= 0 && p.Y >= 0 && p.X < element.ActualWidth && p.Y < element.ActualHeight) return;
+            }
+            row.Cancel();
         }
 
+        row.TrackingEnded += ReleaseCapture;
         row.HandlerChanged += (_, _) =>
         {
             if (row.Handler?.PlatformView is not UIElement native) return;
-            native.PointerPressed += Press;
-            native.PointerMoved += Move;
-            native.PointerReleased += Release;
+            native.AddHandler(UIElement.PointerPressedEvent, (PointerEventHandler)Press, handledEventsToo: true);
+            native.AddHandler(UIElement.PointerMovedEvent, (PointerEventHandler)Move, handledEventsToo: true);
+            native.AddHandler(UIElement.PointerReleasedEvent, (PointerEventHandler)Release, handledEventsToo: true);
             native.PointerCaptureLost += Lost;
-            native.PointerCanceled += Lost;
+            native.PointerCanceled += Cancelled;
             native.PointerExited += Exit;
         };
         row.HandlerChanging += (_, e) =>
         {
             if (e.OldHandler?.PlatformView is not UIElement native) return;
-            native.PointerPressed -= Press;
-            native.PointerMoved -= Move;
-            native.PointerReleased -= Release;
+            native.RemoveHandler(UIElement.PointerPressedEvent, (PointerEventHandler)Press);
+            native.RemoveHandler(UIElement.PointerMovedEvent, (PointerEventHandler)Move);
+            native.RemoveHandler(UIElement.PointerReleasedEvent, (PointerEventHandler)Release);
             native.PointerCaptureLost -= Lost;
-            native.PointerCanceled -= Lost;
+            native.PointerCanceled -= Cancelled;
             native.PointerExited -= Exit;
-            bool release = captured;
-            Cancel();
-            if (release) native.ReleasePointerCaptures();
+            row.Cancel();
         };
         return row;
     }

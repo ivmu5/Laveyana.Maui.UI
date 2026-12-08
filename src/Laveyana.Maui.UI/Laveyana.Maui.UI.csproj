@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Laveyana.Maui.UI.Tests" />
+    <InternalsVisibleTo Include="Laveyana.Maui.UI.Windows" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.120" />
     <ProjectReference Include="../Laveyana.Maui.UI.Generators/Laveyana.Maui.UI.Generators.csproj"
