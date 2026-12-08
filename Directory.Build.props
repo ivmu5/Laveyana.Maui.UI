@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>1.26.12.7</LaveyanaVersion>
+    <LaveyanaVersion>1.26.12.8</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation;navigation;observable;workspace</PackageTags>
-    <PackageReleaseNotes>Add batched notification accumulation with one presentation update, an exact event count and a bounded preview. Reuse built-in theme resource keys across lookups and release the system theme subscription after attachment failure. Keep unchanged notification buttons, detach replaced actions, and preserve running controls when an action style factory fails. Require successful master verification for the exact release commit on manual publication and retry. Includes regression tests and bilingual migration documentation.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add adaptive settings navigation with a sidebar and accordion for narrow containers. The settings panel supports typed section IDs, programmatic expansion and collapse, lazy content, bounded view retention, and lifecycle callbacks. Existing settings panels keep their navigation behavior unless they opt in.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
