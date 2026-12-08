@@ -18,3 +18,15 @@ job.Complete("Documents", "Index ready", retain: true);
 ```
 
 The compile-time smoke consumer covers this document-indexing scenario independently of LavPulse.
+
+## Remote icons
+
+Reuse one `UiRemoteImageCache` from `Laveyana.Maui.UI.Images` for a window or catalog. It borrows the application's `HttpClient` and returns a fresh `ImageSource` per caller while retaining the encoded bytes in a bounded in-memory cache.
+
+```csharp
+var images = new UiRemoteImageCache(http);
+var source = await images.TryLoadAsync(iconUri, rowLifetime);
+icon.Source = source ?? placeholder;
+```
+
+Choose the icon URL and redirect policy in the application. Assign the source on the view's dispatcher after confirming the row still represents the same item. Use a cancellation token tied to that binding. By default the cache accepts HTTPS PNG and PNG frames from ICO files, limits a response to 256 KiB and each side to 512 pixels, and retains up to 16 successful loads. Animated PNG and other formats use the caller's fallback.
