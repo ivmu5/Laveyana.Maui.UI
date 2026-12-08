@@ -53,6 +53,7 @@ public sealed class UiNotification
     internal bool NeedsProgressAnimation => !_owner.ReducesMotion && !Removed && !Removing && IsRunning && _hasProgress;
     private static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     private readonly VerticalStackLayout _actions = new() { Spacing = 4 };
+    private UiNotificationAction[]? _boundActions = [];
     private readonly Button _dismiss;
     private readonly Button _collapse;
     private readonly Grid _details = new() { IsClippedToBounds = true };
@@ -535,9 +536,23 @@ public sealed class UiNotification
 
     private void SetActions(IReadOnlyList<UiNotificationAction> actions)
     {
+        if (_boundActions is { } current && current.Length == actions.Count)
+        {
+            int i = 0;
+            while (i < current.Length && current[i] == actions[i]) i++;
+            if (i == current.Length) return;
+        }
+        RebuildActions(actions);
+    }
+
+    private void RebuildActions(IReadOnlyList<UiNotificationAction> actions)
+    {
+        // Snapshot mutable caller lists and allocate click closures only on changes.
+        var snapshot = actions.ToArray();
+        _boundActions = null;
         int generation = ++_actionGeneration;
         _actions.Children.Clear();
-        foreach (var action in actions)
+        foreach (var action in snapshot)
         {
             var button = _owner.Style.Button(action.Text);
             CompactButton(button);
@@ -545,5 +560,6 @@ public sealed class UiNotification
             button.Clicked += (_, _) => { if (!Removed && !Removing && generation == _actionGeneration) action.Invoke(); };
             _actions.Children.Add(button);
         }
+        _boundActions = snapshot;
     }
 }

@@ -13,6 +13,48 @@ namespace Laveyana.Maui.UI.Tests;
 public sealed class JobNotificationTests
 {
     [Test]
+    public void ReusesUnchangedActionsAndRetiresReplacedActions()
+    {
+        WithHost((root, host, _) =>
+        {
+            host.SetReducedMotion(true);
+            var card = host.ShowNotification("Import", "Running", running: true);
+            int calls = 0;
+            Action originalAction = () => calls++;
+            UiNotificationAction[] first = [new("Cancel import", originalAction)];
+            UiNotificationAction[] equivalent = [new("Cancel import", originalAction)];
+            card.Update("Running", .5, first);
+            var original = Descendants<Button>(root).Single(button => button.Text == "Cancel import");
+            card.Update("Running", .5, equivalent);
+
+            const int updates = 512;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < updates; i++) card.Update("Running", .5, equivalent);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            TestContext.Progress.WriteLine($"Notification action allocations for {updates} identical updates: {allocated} bytes");
+            Assert.That(Descendants<Button>(root).Single(button => button.Text == "Cancel import"), Is.SameAs(original));
+            ((IButton)original).Clicked();
+            Assert.That(calls, Is.EqualTo(1));
+
+            equivalent[0] = new("Cancel import", () => calls += 10);
+            card.Update("Running", .5, equivalent);
+            ((IButton)original).Clicked();
+            Click(root, "Cancel import");
+            Assert.That(calls, Is.EqualTo(11), "Only the new callback should run after the caller replaces an action.");
+
+            var replacement = Descendants<Button>(root).Single(button => button.Text == "Cancel import");
+            card.Update("Clearing actions", null, []);
+            Assert.That(Descendants<Button>(root).Any(button => button.Text == "Cancel import"), Is.False);
+            ((IButton)replacement).Clicked();
+            Assert.That(calls, Is.EqualTo(11));
+
+            card.Complete("Imported", "Done", [new("Open report", () => calls += 100)], retain: true);
+            Click(root, "Open report");
+            Assert.That(calls, Is.EqualTo(111));
+        });
+    }
+
+    [Test]
     public void SamplesOneCardPerJobAndCompletesACompactedJobInPlace()
     {
         WithHost((root, host, dispatcher) =>

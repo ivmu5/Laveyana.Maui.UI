@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation;navigation;observable;workspace</PackageTags>
-    <PackageReleaseNotes>Add batched notification accumulation with one presentation update, an exact event count and a bounded preview. Reuse built-in theme resource keys across lookups and release the system theme subscription after attachment failure. Includes regression tests and bilingual migration documentation. Native rendering and device-level performance remain acceptance checks.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add batched notification accumulation with one presentation update, an exact event count and a bounded preview. Reuse built-in theme resource keys across lookups and release the system theme subscription after attachment failure. Keep notification action buttons when their labels and callbacks match across progress updates. Includes regression tests and bilingual migration documentation. Native rendering and device-level performance remain acceptance checks.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
