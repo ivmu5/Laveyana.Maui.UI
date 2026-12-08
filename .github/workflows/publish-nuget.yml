@@ -37,6 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     outputs:
       publish: ${{ steps.select.outputs.publish }}
       tag: ${{ steps.select.outputs.tag }}
@@ -93,9 +94,13 @@ jobs:
           sha="$(git rev-parse 'FETCH_HEAD^{commit}')"
           git fetch --no-tags origin master
           git merge-base --is-ancestor "$sha" FETCH_HEAD
-          if [[ "$EVENT" == workflow_run && "$sha" != "$VERIFIED_SHA" ]]; then
-            echo 'Release tag does not resolve to the verified commit' >&2
-            exit 1
+          if [[ "$EVENT" == workflow_run ]]; then
+            [[ "$sha" == "$VERIFIED_SHA" ]] || { echo 'Release tag does not resolve to the verified commit' >&2; exit 1; }
+          else
+            verified="$(gh api --method GET "repos/$GH_REPO/actions/workflows/verify.yml/runs" \
+              -f branch=master -f event=push -f head_sha="$sha" -f status=success -f per_page=1 \
+              --jq '.total_count > 0')"
+            [[ "$verified" == true ]] || { echo "No successful master Verify for release commit $sha" >&2; exit 1; }
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
