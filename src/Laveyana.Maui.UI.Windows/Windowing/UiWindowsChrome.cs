@@ -68,7 +68,7 @@ public sealed class UiWindowsChrome : IDisposable
     private readonly IDisposable? _escapeTarget;
     private readonly IDisposable? _fullscreenEscapeTarget;
     private XamlRoot? _xamlRoot;
-    private bool _captionVisible = true, _disposed, _updatingRegions;
+    private bool _captionVisible = true, _disposed, _updatingRegions, _reconcilingCaption;
     private long _started;
     private double _from;
     private RectInt32 _restoreBounds;
@@ -85,9 +85,11 @@ public sealed class UiWindowsChrome : IDisposable
     {
         ArgumentNullException.ThrowIfNull(native);
         if (!AppWindowTitleBar.IsCustomizationSupported()) return;
-        native.ExtendsContentIntoTitleBar = true;
+        if (!native.ExtendsContentIntoTitleBar)
+            native.ExtendsContentIntoTitleBar = true;
         // Collapse system caption buttons; the toolkit owns all four buttons.
-        native.AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
+        if (native.AppWindow.TitleBar.PreferredHeightOption != TitleBarHeightOption.Collapsed)
+            native.AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
     }
 
     /// <summary>Вызвать после появления Handler у MAUI Window. На неподдерживаемых окнах возвращает null.</summary>
@@ -230,6 +232,7 @@ public sealed class UiWindowsChrome : IDisposable
             _root.KeyboardAccelerators.Add(_escape);
         }
         Prepare(native);
+        QueueCaptionReconciliation();
         UpdateLayout();
         ApplyColors();
         SetActiveTab(_activeTab);
@@ -333,6 +336,8 @@ public sealed class UiWindowsChrome : IDisposable
         else { _presenter.Restore(); _app.MoveAndResize(_restoreBounds); }
         Prepare(_native);
         if (_drag.IsLoaded) _native.SetTitleBar(_drag);
+        Prepare(_native);
+        QueueCaptionReconciliation();
         SetCaptionVisible(true, animate: false);
         UpdateLayout();
     }
@@ -345,7 +350,12 @@ public sealed class UiWindowsChrome : IDisposable
             _xamlRoot = _drag.XamlRoot;
             if (_xamlRoot is not null) _xamlRoot.Changed += OnRootChanged;
         }
-        if (!IsFullscreen) _native.SetTitleBar(_drag);
+        if (!IsFullscreen)
+        {
+            _native.SetTitleBar(_drag);
+            Prepare(_native);
+            QueueCaptionReconciliation();
+        }
         UpdateLayout();
     }
 
@@ -364,6 +374,8 @@ public sealed class UiWindowsChrome : IDisposable
     {
         if (IsFullscreen && args.WindowActivationState == WindowActivationState.Deactivated)
             SetCaptionVisible(false, false);
+        else if (!IsFullscreen && args.WindowActivationState != WindowActivationState.Deactivated)
+            QueueCaptionReconciliation();
     }
 
     private void OnVisibilityChanged(object sender, WindowVisibilityChangedEventArgs args)
@@ -405,8 +417,32 @@ public sealed class UiWindowsChrome : IDisposable
 
     private void OnAppChanged(AppWindow sender, AppWindowChangedEventArgs e)
     {
+        if (e.DidPresenterChange) QueueCaptionReconciliation();
         if (e.DidPresenterChange || e.DidSizeChange) UpdateLayout();
     }
+    // WinUI/MAUI may apply their final title-bar settings after a Loaded or
+    // activation callback. Reconcile after that work, not on every frame.
+    private void QueueCaptionReconciliation()
+    {
+        if (_disposed || _reconcilingCaption || IsFullscreen) return;
+        _reconcilingCaption = _caption.DispatcherQueue.TryEnqueue(
+            Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                _reconcilingCaption = false;
+                if (_disposed || IsFullscreen || !_drag.IsLoaded ||
+                    _app.Presenter is not OverlappedPresenter) return;
+
+                if (!_native.ExtendsContentIntoTitleBar ||
+                    _app.TitleBar.PreferredHeightOption != TitleBarHeightOption.Collapsed)
+                {
+                    _native.ExtendsContentIntoTitleBar = true;
+                    _native.SetTitleBar(_drag);
+                    Prepare(_native);
+                    QueueRegions();
+                }
+            });
+    }
+
     private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs e) => UpdateLayout();
     private void OnLayoutChanged(object sender, SizeChangedEventArgs args) => QueueRegions();
 
