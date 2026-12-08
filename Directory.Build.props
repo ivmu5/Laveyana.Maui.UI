@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- v.YY.MM.vv: глобальная версия, год, месяц и выпуск за месяц. -->
-    <LaveyanaVersion>1.26.12.8</LaveyanaVersion>
+    <LaveyanaVersion>1.26.12.9</LaveyanaVersion>
     <Version>$(LaveyanaVersion)</Version>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,7 +22,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>laveyana;maui;ui;fluent;theme;controls;animation;navigation;observable;workspace</PackageTags>
-    <PackageReleaseNotes>Add adaptive settings navigation with a sidebar and accordion for narrow containers. The settings panel supports typed section IDs, programmatic expansion and collapse, lazy content, bounded view retention, and lifecycle callbacks. Existing settings panels keep their navigation behavior unless they opt in.</PackageReleaseNotes>
+    <PackageReleaseNotes>Fix STATE-001: allow thread-safe observable property and collection event subscription and detachment, including MAUI binding finalizers. Preserve state-owner checks for mutations and structured subscriptions. Include cross-thread and isolated finalizer regression coverage.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>
