@@ -244,6 +244,9 @@ public sealed class UiOverlayHost
             items.Children.Add(button);
         }
         var menu = Ui.Card(new ScrollView { Content = items }, padding: 6);
+        // ScrollView may request the entire available width. Bound menu cards,
+        // not arbitrary popovers or bottom sheets.
+        menu.MaximumWidthRequest = 320;
         session = Show(menu, new() { Anchor = anchor, DismissOnOutsideTap = true, InitialFocus = (Button)items.Children[0] });
         return session;
     }
