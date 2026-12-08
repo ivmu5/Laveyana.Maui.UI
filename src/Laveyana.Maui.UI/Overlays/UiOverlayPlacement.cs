@@ -10,6 +10,15 @@ internal static class UiOverlayPlacement
     internal static Size Available(Size viewport) =>
         new(viewport.Width - 2 * Inset(viewport.Width), viewport.Height - 2 * Inset(viewport.Height));
 
+    // Width includes the actual menu chrome and is bounded by the current
+    // viewport. Invalid native measurements conservatively use the cap.
+    internal static double MenuWidth(double available, double natural, double chrome, double maximum)
+    {
+        double cap = Math.Max(0, Math.Min(available, maximum));
+        return double.IsFinite(natural) && natural >= 0 && double.IsFinite(chrome) && chrome >= 0
+            ? Math.Min(cap, natural + chrome) : cap;
+    }
+
     internal static Rect Place(Size viewport, Size desired, Rect? anchor)
     {
         var available = Available(viewport);

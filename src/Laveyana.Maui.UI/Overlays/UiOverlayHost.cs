@@ -243,7 +243,7 @@ public sealed class UiOverlayHost
             };
             items.Children.Add(button);
         }
-        var menu = Ui.Card(new ScrollView { Content = items }, padding: 6);
+        var menu = Ui.Card(new MenuScrollView { Content = items }, padding: 6);
         // ScrollView may request the entire available width. Bound menu cards,
         // not arbitrary popovers or bottom sheets.
         menu.MaximumWidthRequest = 320;
@@ -603,7 +603,20 @@ public sealed class UiOverlayHost
                 if (!measured) continue;
                 var measureLimit = sheet
                     ? UiOverlayPlacement.BottomSheetAvailable(viewport, entry.Options.BottomSheetTopInset) : limit;
+                // The scrolling menu must size to its natural button content, not
+                // the ScrollView's viewport-filling desired width.
+                double? menuWidth = null;
+                if (entry.Content is Border { Content: MenuScrollView { Content: VerticalStackLayout items } } menu)
+                {
+                    double natural = 0;
+                    foreach (var child in items.Children)
+                        natural = Math.Max(natural, child.Measure(double.PositiveInfinity, double.PositiveInfinity).Width);
+                    menuWidth = UiOverlayPlacement.MenuWidth(measureLimit.Width, natural,
+                        menu.Padding.HorizontalThickness + 2 * menu.StrokeThickness, menu.MaximumWidthRequest);
+                    measureLimit = new Size(menuWidth.Value, measureLimit.Height);
+                }
                 var desired = ((IView)entry.Content).Measure(measureLimit.Width, measureLimit.Height);
+                if (menuWidth is { } width) desired = new Size(width, desired.Height);
                 var bounds = sheet
                     ? UiOverlayPlacement.PlaceBottomSheet(viewport, desired, entry.Options.BottomSheetTopInset)
                     : entry.Options.AnchorPoint is { } point
@@ -781,6 +794,8 @@ public sealed class UiOverlayHost
         InputTransparent = true, CascadeInputTransparent = false, IsClippedToBounds = true,
         SafeAreaEdges = SafeAreaEdges.None,
     };
+
+    private sealed class MenuScrollView : ScrollView { }
 
     private sealed class Entry(UiOverlaySession session, UiOverlayOptions options, AbsoluteLayout plane, View content, VisualElement? previousFocus)
     {
