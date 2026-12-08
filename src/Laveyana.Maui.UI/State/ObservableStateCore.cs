@@ -12,7 +12,6 @@ internal sealed class ObservableStateCore : IObservableState
 
     private readonly object _sender;
     private readonly UiStateOwner _owner;
-    private PropertyChangedEventHandler? _propertyChanged;
     private readonly Dictionary<string, ObservableProperty> _properties = new(StringComparer.Ordinal);
     private readonly List<ObservableProperty> _computed = new();
     private readonly HashSet<object> _persistentKeys = new();
@@ -35,11 +34,8 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal object Sender => _sender;
 
-    public event PropertyChangedEventHandler? PropertyChanged
-    {
-        add { VerifyAccess(); _propertyChanged += value; }
-        remove { VerifyAccess(); _propertyChanged -= value; }
-    }
+    // Subscription lifetime is independent of the state owner (including GC finalization).
+    public event PropertyChangedEventHandler? PropertyChanged;
 
     public long Revision => CaptureSnapshot().Revision;
 
@@ -355,7 +351,7 @@ internal sealed class ObservableStateCore : IObservableState
 
     internal void Publish(UiStateChangeSet notification)
     {
-        if (!_publishing && _propertyChanged is null && _subscriptions.Count == 0) return;
+        if (!_publishing && Volatile.Read(ref PropertyChanged) is null && _subscriptions.Count == 0) return;
         if (_publications.Count == 64)
         {
             _publications.Clear();
@@ -373,7 +369,7 @@ internal sealed class ObservableStateCore : IObservableState
             {
                 _subscriptions.RemoveAll(static reference => !reference.TryGetTarget(out _));
                 var subscriptions = _subscriptions.ToArray();
-                if (_propertyChanged is { } propertyChanged)
+                if (Volatile.Read(ref PropertyChanged) is { } propertyChanged)
                 {
                     var handlers = propertyChanged.GetInvocationList();
                     if (next.IsInvalidation) Raise(handlers, InvalidationEvent, ref failures);
