@@ -39,12 +39,13 @@ public sealed class StateOwnershipTests
     }
 
     [Test]
-    public void WrongContextCannotMutateOrChangeSubscriptionsOrCommitABatch()
+    public void WrongContextCannotMutateOrControlStructuredSubscriptionsOrCommitABatch()
     {
         var model = new OwnedModel();
         IObservableState state = model;
         var items = model.Items;
-        PropertyChangedEventHandler handler = (_, _) => { };
+        int notifications = 0;
+        PropertyChangedEventHandler handler = (_, _) => notifications++;
         state.PropertyChanged += handler;
         using var subscription = state.Subscribe(_ => { });
         using var batch = state.BeginUpdate();
@@ -59,8 +60,8 @@ public sealed class StateOwnershipTests
             Assert.Throws<InvalidOperationException>(() => { _ = model.Double; });
             Assert.Throws<InvalidOperationException>(() => state.BeginUpdate());
             Assert.Throws<InvalidOperationException>(() => state.Subscribe(_ => { }));
-            Assert.Throws<InvalidOperationException>(() => state.PropertyChanged += handler);
-            Assert.Throws<InvalidOperationException>(() => state.PropertyChanged -= handler);
+            state.PropertyChanged -= handler;
+            state.PropertyChanged += handler;
             Assert.Throws<InvalidOperationException>(subscription.Suspend);
             Assert.Throws<InvalidOperationException>(subscription.Resume);
             Assert.Throws<InvalidOperationException>(subscription.Dispose);
@@ -81,7 +82,10 @@ public sealed class StateOwnershipTests
         Assert.That(model.Double, Is.EqualTo(4));
         Assert.That(state.Revision, Is.EqualTo(1));
         Assert.That(items, Is.EqualTo(new[] { 2 }));
-        state.PropertyChanged -= handler;
+        Assert.That(notifications, Is.EqualTo(2)); // Value and Double, once each.
+        OnWorker(() => state.PropertyChanged -= handler);
+        model.Value = 3;
+        Assert.That(notifications, Is.EqualTo(2));
     }
 
     [Test]
@@ -137,21 +141,35 @@ public sealed class StateOwnershipTests
     }
 
     [Test]
-    public void StandaloneCollectionAndProjectionRejectForeignWritesAndSubscriptions()
+    public void StandaloneCollectionAndProjectionRejectForeignWritesButAllowEventSubscriptions()
     {
         var source = new UiObservableCollection<int>([1]);
         using var view = new UiCollectionView<int>(source);
-        NotifyCollectionChangedEventHandler handler = (_, _) => { };
+        int sourceNotifications = 0;
+        int viewNotifications = 0;
+        NotifyCollectionChangedEventHandler sourceHandler = (_, _) => sourceNotifications++;
+        NotifyCollectionChangedEventHandler viewHandler = (_, _) => viewNotifications++;
         OnWorker(() =>
         {
-            Assert.Throws<InvalidOperationException>(() => source.CollectionChanged += handler);
-            Assert.Throws<InvalidOperationException>(() => view.CollectionChanged += handler);
+            source.CollectionChanged += sourceHandler;
+            view.CollectionChanged += viewHandler;
             Assert.Throws<InvalidOperationException>(() => source.Add(2));
             Assert.Throws<InvalidOperationException>(view.Refresh);
             Assert.Throws<InvalidOperationException>(view.Dispose);
         });
         source.Add(3);
         Assert.That(view, Is.EqualTo(new[] { 1, 3 }));
+        Assert.That(sourceNotifications, Is.EqualTo(1));
+        Assert.That(viewNotifications, Is.EqualTo(1));
+        OnWorker(() =>
+        {
+            source.CollectionChanged -= sourceHandler;
+            view.CollectionChanged -= viewHandler;
+        });
+        source.Add(4);
+        Assert.That(view, Is.EqualTo(new[] { 1, 3, 4 }));
+        Assert.That(sourceNotifications, Is.EqualTo(1));
+        Assert.That(viewNotifications, Is.EqualTo(1));
     }
 
     private static void OnWorker(Action action)
