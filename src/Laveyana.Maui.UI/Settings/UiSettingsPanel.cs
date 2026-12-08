@@ -10,6 +10,7 @@ public sealed class UiSettingsPanel : ContentView
     private readonly ContentView _host = new();
     private readonly List<(string Name, Func<View> Build, Button Button, View? Content)> _sections = [];
     private int _selected = -1;
+    private int _opening = -1;
 
     /// <summary>Индекс текущего раздела.</summary>
     public int SelectedSection => _selected;
@@ -38,23 +39,29 @@ public sealed class UiSettingsPanel : ContentView
     }
 
     /// <summary>Открывает раздел по индексу.</summary>
+    /// <remarks>Фабрика вызывается в потоке интерфейса. При ошибке открытый раздел сохраняется.</remarks>
     public void Show(int index)
     {
         if (index < 0 || index >= _sections.Count) throw new ArgumentOutOfRangeException(nameof(index));
-        if (index == _selected) return;
-        // Если текущий элемент уже был размещён в другом родителе, освободить хост.
-        _host.Content = null;
-        _selected = index;
-        var section = _sections[index];
-        if (section.Content is null)
+        if (index == _selected || index == _opening) return;
+        if (_opening >= 0) throw new InvalidOperationException("A settings factory cannot open another section.");
+
+        _opening = index;
+        try
         {
-            var content = section.Build() ?? throw new InvalidOperationException("Фабрика раздела вернула null.");
+            var section = _sections[index];
+            var content = section.Content ?? section.Build() ??
+                throw new InvalidOperationException("Фабрика раздела вернула null.");
+            if (content.Parent is { } parent && !ReferenceEquals(parent, _host))
+                throw new InvalidOperationException("The section factory returned a view owned by another layout.");
+            _host.Content = content;
             _sections[index] = (section.Name, section.Build, section.Button, content);
+            _selected = index;
+            for (int i = 0; i < _sections.Count; i++)
+                _sections[i].Button.SetDynamicResource(VisualElement.BackgroundColorProperty,
+                    UiThemeManager.ColorKey(i == index ? UiColorRole.Selected : UiColorRole.Button));
         }
-        _host.Content = _sections[index].Content;
-        for (int i = 0; i < _sections.Count; i++)
-            _sections[i].Button.SetDynamicResource(VisualElement.BackgroundColorProperty,
-                UiThemeManager.ColorKey(i == index ? UiColorRole.Selected : UiColorRole.Button));
+        finally { _opening = -1; }
         SectionChanged?.Invoke(this, index);
     }
 }
