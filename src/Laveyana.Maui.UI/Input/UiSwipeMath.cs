@@ -23,6 +23,11 @@ public static class UiSwipeMath
         return vertical >= threshold ? UiTouchAxis.Vertical : UiTouchAxis.Pending;
     }
 
+    /// <summary>Whether a release crossed the direct-action threshold, in DIPs.</summary>
+    public static bool ShouldCommit(double width, double distance) =>
+        double.IsFinite(width) && double.IsFinite(distance) && width > 0 &&
+        distance >= Math.Min(width * .65, Math.Max(72, width * .35));
+
     /// <summary>Returns translations for the clipped background, centered action icon and foreground row.</summary>
     public static (double Surface, double Icon, double Row) Offsets(double width, double distance, bool right)
     {
