@@ -6,6 +6,9 @@ using Laveyana.Maui.UI.Core;
 namespace Laveyana.Maui.UI.State;
 
 /// <summary>Exposes observable state and its committed revisions.</summary>
+/// <remarks>Library-provided PropertyChanged subscriptions can be added and removed from any thread.
+/// Notifications and state mutations still belong to the owning context. Custom publisher implementations
+/// must provide their own safe event accessors.</remarks>
 public interface IObservableState : INotifyPropertyChanged
 {
     /// <summary>Gets the revision of the last committed change set.</summary>
@@ -24,6 +27,7 @@ public interface IObservableState : INotifyPropertyChanged
 }
 
 /// <summary>Controls the delivery of changes to one observer.</summary>
+/// <remarks>Suspend, Resume and Dispose are operations on the owning context, unlike standard event accessors.</remarks>
 public interface IUiStateSubscription : IDisposable
 {
     /// <summary>Buffers changes for this observer until delivery resumes.</summary>

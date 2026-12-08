@@ -26,14 +26,14 @@ internal sealed class CollectionNotifications<T>(object sender, UiCollectionNoti
     {
         List<Exception>? failures = null;
         if (batch.OldCount != batch.NewCount)
-            Inform(PropertyChanged, handler => handler(sender, CountChanged), ref failures);
-        Inform(PropertyChanged, handler => handler(sender, IndexerChanged), ref failures);
-        if (CollectionChanged is { } collectionChanged)
+            Inform(Volatile.Read(ref PropertyChanged), handler => handler(sender, CountChanged), ref failures);
+        Inform(Volatile.Read(ref PropertyChanged), handler => handler(sender, IndexerChanged), ref failures);
+        if (Volatile.Read(ref CollectionChanged) is { } collectionChanged)
         {
             var args = ToStandardEvent(batch);
             Inform(collectionChanged, handler => handler(sender, args), ref failures);
         }
-        Inform(BatchChanged, handler => handler(sender, batch), ref failures);
+        Inform(Volatile.Read(ref BatchChanged), handler => handler(sender, batch), ref failures);
         if (failures is not null) throw new AggregateException(failures).Flatten();
     }
 

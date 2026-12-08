@@ -97,6 +97,11 @@ internal static class ObservableEmitter
 
         source.Open("private __LaveyanaRuntime __LaveyanaCreateState()");
         source.Line("__LaveyanaOwner.VerifyAccess();");
+        source.Line("return __LaveyanaCreateSubscriptionState();");
+        source.Close();
+
+        // Constructing the runtime does not register/evaluate properties or mutate the model.
+        source.Open("private __LaveyanaRuntime __LaveyanaCreateSubscriptionState()");
         source.Line($"var state = new __LaveyanaRuntime(this, __LaveyanaRegister, {(hasPublisher ? "this" : "null")}, __LaveyanaOwner);");
         source.Line("return global::System.Threading.Interlocked.CompareExchange(ref __LaveyanaInstance, state, null) ?? state;");
         source.Close();
@@ -105,8 +110,10 @@ internal static class ObservableEmitter
         {
             source.Line("/// <summary>Occurs after an observable property change is committed.</summary>");
             source.Open($"public event {ChangedHandler}? PropertyChanged");
-            source.Line("add => __LaveyanaState.PropertyChanged += value;");
-            source.Line("remove => __LaveyanaState.PropertyChanged -= value;");
+            source.Line("add => (global::System.Threading.Volatile.Read(ref __LaveyanaInstance) ?? __LaveyanaCreateSubscriptionState()).PropertyChanged += value;");
+            source.Open("remove");
+            source.Line("if (global::System.Threading.Volatile.Read(ref __LaveyanaInstance) is { } state) state.PropertyChanged -= value;");
+            source.Close();
             source.Close();
         }
 
