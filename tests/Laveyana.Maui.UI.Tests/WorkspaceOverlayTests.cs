@@ -152,6 +152,16 @@ public sealed class WorkspaceOverlayTests
         Assert.That(await popover.Completion, Is.EqualTo(UiOverlayCloseReason.AnchorUnavailable));
     }
 
+    [TestCase(1000, 100, 14, 114)]
+    [TestCase(1000, 250, 14, 264)]
+    [TestCase(1000, 600, 14, 320)]
+    [TestCase(160, 250, 14, 160)]
+    [TestCase(1000, double.PositiveInfinity, 14, 320)]
+    public void ContextMenuWidthFollowsContentWithinViewport(double available, double natural, double chrome, double expected)
+    {
+        Assert.That(UiOverlayPlacement.MenuWidth(available, natural, chrome, 320), Is.EqualTo(expected));
+    }
+
     [Test]
     public void PlacementFlipsAtTheBottomAndFitsTheResizedViewport()
     {
