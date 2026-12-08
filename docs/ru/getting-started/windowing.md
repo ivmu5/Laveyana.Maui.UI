@@ -4,21 +4,7 @@
 
 Расширение не включается в Android/iOS/Mac Catalyst-сборки. Пакет используется только в Windows MAUI проекте.
 
-## Windows MauiProgram
-
-```csharp
-#if WINDOWS
-using Laveyana.Maui.UI.Windows.Windowing;
-using Microsoft.Maui.LifecycleEvents;
-#endif
-
-var builder = MauiApp.CreateBuilder().UseMauiApp<App>().UseLaveyanaMauiUi();
-#if WINDOWS
-builder.ConfigureLifecycleEvents(events => events.AddWindows(windows => windows
-    .OnPlatformWindowSubclassed((native, _) => UiWindowsChrome.Prepare(native))));
-#endif
-return builder.Build();
-```
+Подключите библиотеку в настройках MAUI. Пользовательский заголовок подключается после появления нативного обработчика окна. Системные кнопки доступны, пока WinUI подключает пользовательский заголовок.
 
 ## Обработчик созданного Window
 

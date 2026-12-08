@@ -755,11 +755,6 @@ Windows provides a configurable caption, native drag regions, tabs, window butto
 ```csharp
 #if WINDOWS
 using Laveyana.Maui.UI.Windows.Windowing;
-using Microsoft.Maui.LifecycleEvents;
-
-// In MauiProgram, before builder.Build():
-builder.ConfigureLifecycleEvents(events => events.AddWindows(windows =>
-    windows.OnPlatformWindowSubclassed((native, _) => UiWindowsChrome.Prepare(native))));
 
 // After the MAUI Window has its native handler:
 var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
@@ -771,6 +766,7 @@ var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
 ```
 
 Keep the returned `UiWindowsChrome` instance with the window. `Attach` may return null if title bar customization, the handler or the required presenter is unavailable. Use the application's normal title bar in that case. Apply theme changes with `ApplyTheme`, synchronize navigation with `SetActiveTab`, reserve `ContentInset` in the layout, and release owned subscriptions on teardown. F11 toggles fullscreen; Escape exits it.
+The native caption controls stay available until WinUI accepts the custom title bar. Disposing an attached chrome on an open window restores its native caption settings.
 
 </details>
 

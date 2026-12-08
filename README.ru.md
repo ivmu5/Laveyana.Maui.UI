@@ -755,11 +755,6 @@ Windows предоставляет настраиваемый заголовок
 ```csharp
 #if WINDOWS
 using Laveyana.Maui.UI.Windows.Windowing;
-using Microsoft.Maui.LifecycleEvents;
-
-// In MauiProgram, before builder.Build():
-builder.ConfigureLifecycleEvents(events => events.AddWindows(windows =>
-    windows.OnPlatformWindowSubclassed((native, _) => UiWindowsChrome.Prepare(native))));
 
 // After the MAUI Window has its native handler:
 var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
@@ -771,6 +766,7 @@ var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
 ```
 
 Храните возвращённый экземпляр `UiWindowsChrome` вместе с окном. `Attach` может вернуть null, если недоступна настройка заголовка, обработчик или требуемый presenter. В таком случае используйте обычный заголовок приложения. Применяйте тему через `ApplyTheme`, синхронизируйте навигацию через `SetActiveTab`, учитывайте `ContentInset` в компоновке и освобождайте собственные подписки при закрытии. F11 переключает полноэкранный режим; Escape завершает его.
+Системные кнопки доступны до подключения пользовательского заголовка в WinUI. Освобождение оформления в открытом окне восстанавливает его системные настройки заголовка.
 
 </details>
 
