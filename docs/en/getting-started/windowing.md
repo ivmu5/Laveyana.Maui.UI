@@ -4,21 +4,7 @@ English | [Русский](../../ru/getting-started/windowing.md) · [Documentat
 
 Reference the extension in a Windows MAUI target. Android, iOS, and Mac Catalyst use their own platform window behavior.
 
-## Windows MauiProgram
-
-```csharp
-#if WINDOWS
-using Laveyana.Maui.UI.Windows.Windowing;
-using Microsoft.Maui.LifecycleEvents;
-#endif
-
-var builder = MauiApp.CreateBuilder().UseMauiApp<App>().UseLaveyanaMauiUi();
-#if WINDOWS
-builder.ConfigureLifecycleEvents(events => events.AddWindows(windows => windows
-    .OnPlatformWindowSubclassed((native, _) => UiWindowsChrome.Prepare(native))));
-#endif
-return builder.Build();
-```
+Configure the MAUI UI library in your builder. Attach the custom title bar after the window has its native handler. WinUI keeps the system caption controls until it accepts the custom title bar.
 
 ## Window creation handler
 
