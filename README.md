@@ -33,7 +33,7 @@ Use a .NET 10 MAUI project with the workloads for its target platforms. The repo
 dotnet add package Laveyana.Maui.UI
 ```
 
-V1 uses the shared version `1.26.12.10` for all three packages. Before that version reaches NuGet.org, use the `.nupkg` files from the same Verify run in a local feed or build from the pinned source commit. [Migration guide](docs/en/getting-started/migration.md)
+V1 uses the shared version `1.26.12.11` for all three packages. Before that version reaches NuGet.org, use the `.nupkg` files from the same Verify run in a local feed or build from the pinned source commit. [Migration guide](docs/en/getting-started/migration.md)
 
 Add platform packages only to the matching targets. All three are released together; use the same published version. Version numbers follow `v.YY.MM.vv` rather than SemVer; major zero indicates an API that may change. The Git tag uses a `v` prefix, the NuGet version does not.
 
@@ -43,7 +43,7 @@ Add platform packages only to the matching targets. All three are released toget
 ```xml
 <!-- Use the same version for all packages. -->
 <PropertyGroup>
-  <LaveyanaUiVersion>1.26.12.10</LaveyanaUiVersion>
+  <LaveyanaUiVersion>1.26.12.11</LaveyanaUiVersion>
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Laveyana.Maui.UI" Version="[$(LaveyanaUiVersion)]" />
@@ -755,11 +755,6 @@ Windows provides a configurable caption, native drag regions, tabs, window butto
 ```csharp
 #if WINDOWS
 using Laveyana.Maui.UI.Windows.Windowing;
-using Microsoft.Maui.LifecycleEvents;
-
-// In MauiProgram, before builder.Build():
-builder.ConfigureLifecycleEvents(events => events.AddWindows(windows =>
-    windows.OnPlatformWindowSubclassed((native, _) => UiWindowsChrome.Prepare(native))));
 
 // After the MAUI Window has its native handler:
 var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
@@ -771,6 +766,7 @@ var chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
 ```
 
 Keep the returned `UiWindowsChrome` instance with the window. `Attach` may return null if title bar customization, the handler or the required presenter is unavailable. Use the application's normal title bar in that case. Apply theme changes with `ApplyTheme`, synchronize navigation with `SetActiveTab`, reserve `ContentInset` in the layout, and release owned subscriptions on teardown. F11 toggles fullscreen; Escape exits it.
+The native caption controls stay available until WinUI accepts the custom title bar. Disposing an attached chrome on an open window restores its native caption settings.
 
 </details>
 

@@ -13,8 +13,12 @@ public sealed class UiSwipeRow : Grid
     private Func<UiOverlayAction?>? _left, _right;
     private UiTouchAxis _axis;
     private double _distance;
-    private UiOverlayAction? _action;
+    private long _generation;
+    private int? _panGestureId;
+    private bool? _visualRightward;
     private bool _rightward, _tracking;
+
+    internal event EventHandler? TrackingEnded;
 
     /// <summary>Creates a row. Native adapters can disable the MAUI pan recognizer and supply their own pointer events.</summary>
     public UiSwipeRow(bool usePanGesture = true)
@@ -31,9 +35,13 @@ public sealed class UiSwipeRow : Grid
             var pan = new PanGestureRecognizer();
             pan.PanUpdated += (_, e) =>
             {
+                if (e.StatusType != GestureStatus.Started && _panGestureId != e.GestureId) return;
                 switch (e.StatusType)
                 {
-                    case GestureStatus.Started: Begin(); break;
+                    case GestureStatus.Started:
+                        Begin();
+                        if (_tracking) _panGestureId = e.GestureId;
+                        break;
                     case GestureStatus.Running: Update(e.TotalX, e.TotalY); break;
                     case GestureStatus.Completed: Complete(); break;
                     case GestureStatus.Canceled: Cancel(); break;
@@ -42,10 +50,18 @@ public sealed class UiSwipeRow : Grid
             GestureRecognizers.Add(pan);
         }
         Unloaded += (_, _) => Cancel();
+        SizeChanged += (_, _) => { if (_tracking) Cancel(); };
+        PropertyChanged += (_, e) =>
+        {
+            if (_tracking && e.PropertyName == nameof(IsEnabled) && !IsEnabled) Cancel();
+        };
     }
 
     /// <summary>Whether at least one directional action is currently available.</summary>
     public bool CanSwipe => IsEnabled && (_left?.Invoke() is not null || _right?.Invoke() is not null);
+
+    /// <summary>Whether the current binding still owns an active gesture on the UI thread.</summary>
+    public bool IsTracking => _tracking;
 
     /// <summary>Rebinds the recycled row. Left actions are revealed by a rightward swipe; right actions by a leftward swipe.</summary>
     public void Bind(View content, Func<UiOverlayAction?>? left, Func<UiOverlayAction?>? right)
@@ -70,30 +86,40 @@ public sealed class UiSwipeRow : Grid
     public void Begin()
     {
         Cancel();
-        _tracking = CanSwipe;
+        long generation = _generation;
+        bool canSwipe = CanSwipe;
+        if (generation == _generation) _tracking = canSwipe;
     }
 
     /// <summary>Updates movement in DIPs relative to the gesture origin.</summary>
     public void Update(double x, double y)
     {
         if (!_tracking) return;
+        if (!IsEnabled) { Cancel(); return; }
         if (!double.IsFinite(x) || !double.IsFinite(y)) { Cancel(); return; }
         if (_axis == UiTouchAxis.Pending) _axis = UiSwipeMath.Classify(x, y, 12);
         if (_axis != UiTouchAxis.Horizontal) return;
         if (!double.IsFinite(Width) || Width <= 0) { Cancel(); return; }
-        _rightward = x > 0;
-        _action = x == 0 ? null : (_rightward ? _left : _right)?.Invoke();
-        if (_action is null)
+        long generation = _generation;
+        bool rightward = x > 0;
+        var action = x == 0 ? null : (rightward ? _left : _right)?.Invoke();
+        if (generation != _generation) return;
+        if (action is null)
         {
             ResetVisual();
             return;
         }
+        _rightward = rightward;
         _distance = Math.Min(Math.Abs(x), Width);
-        _label.Text = _action.Text;
-        _surface.SetDynamicResource(BackgroundColorProperty, UiThemeManager.ColorKey(_rightward ? UiColorRole.Primary : UiColorRole.Button));
-        _label.SetDynamicResource(Label.TextColorProperty, UiThemeManager.ColorKey(_rightward ? UiColorRole.OnPrimary : UiColorRole.Text));
+        if (_label.Text != action.Text) _label.Text = action.Text;
+        if (_visualRightward != rightward)
+        {
+            _visualRightward = rightward;
+            _surface.SetDynamicResource(BackgroundColorProperty, UiThemeManager.ColorKey(rightward ? UiColorRole.Primary : UiColorRole.Button));
+            _label.SetDynamicResource(Label.TextColorProperty, UiThemeManager.ColorKey(rightward ? UiColorRole.OnPrimary : UiColorRole.Text));
+        }
         var offsets = UiSwipeMath.Offsets(Width, _distance, _rightward);
-        _surface.IsVisible = true;
+        if (!_surface.IsVisible) _surface.IsVisible = true;
         _surface.TranslationX = offsets.Surface;
         _label.TranslationX = offsets.Icon;
         _foreground.TranslationX = offsets.Row;
@@ -102,8 +128,10 @@ public sealed class UiSwipeRow : Grid
     /// <summary>Resets the foreground and invokes the current action once when the release crosses the commit threshold.</summary>
     public void Complete()
     {
-        var action = _tracking && _axis == UiTouchAxis.Horizontal && UiSwipeMath.ShouldCommit(Width, _distance)
+        long generation = _generation;
+        var action = IsEnabled && _tracking && _axis == UiTouchAxis.Horizontal && UiSwipeMath.ShouldCommit(Width, _distance)
             ? (_rightward ? _left : _right)?.Invoke() : null;
+        if (generation != _generation) return;
         Cancel();
         action?.Invoke();
     }
@@ -111,15 +139,19 @@ public sealed class UiSwipeRow : Grid
     /// <summary>Cancels a gesture without invoking an action.</summary>
     public void Cancel()
     {
+        bool ended = _tracking;
+        _generation++;
         _tracking = false;
+        _panGestureId = null;
         _axis = UiTouchAxis.Pending;
-        _action = null;
         ResetVisual();
+        if (ended) TrackingEnded?.Invoke(this, EventArgs.Empty);
     }
 
     private void ResetVisual()
     {
         _distance = 0;
+        if (!_surface.IsVisible) return;
         _surface.IsVisible = false;
         _surface.TranslationX = _label.TranslationX = _foreground.TranslationX = 0;
     }

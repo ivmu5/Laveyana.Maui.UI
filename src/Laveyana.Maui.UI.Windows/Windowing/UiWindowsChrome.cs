@@ -48,6 +48,8 @@ public sealed class UiWindowsChrome : IDisposable
     private readonly OverlappedPresenter _presenter;
     private readonly UiChromeOptions _options;
     private readonly InputNonClientPointerSource _pointer;
+    private readonly bool _originalExtendsTitleBar;
+    private readonly TitleBarHeightOption _originalTitleBarHeight;
     private const int ButtonWidth = 36;
     private const int ToolbarWidth = ButtonWidth * 4 + 3 * 3 + 3 * 2 + 8;
     private readonly NativeGrid _caption;
@@ -69,6 +71,7 @@ public sealed class UiWindowsChrome : IDisposable
     private readonly IDisposable? _fullscreenEscapeTarget;
     private XamlRoot? _xamlRoot;
     private bool _captionVisible = true, _disposed, _updatingRegions, _reconcilingCaption;
+    private bool _nativeClosed, _ownsNativeCaption;
     private long _started;
     private double _from;
     private RectInt32 _restoreBounds;
@@ -80,16 +83,13 @@ public sealed class UiWindowsChrome : IDisposable
     /// <summary>Признак полноэкранного режима.</summary>
     public bool IsFullscreen => _app.Presenter.Kind == AppWindowPresenterKind.FullScreen;
 
-    /// <summary>Вызывать в OnPlatformWindowSubclassed до создания MAUI окна.</summary>
+    /// <summary>При необходимости расширяет содержимое в область заголовка до создания MAUI окна.</summary>
     public static void Prepare(NativeWindow native)
     {
         ArgumentNullException.ThrowIfNull(native);
         if (!AppWindowTitleBar.IsCustomizationSupported()) return;
         if (!native.ExtendsContentIntoTitleBar)
             native.ExtendsContentIntoTitleBar = true;
-        // Collapse system caption buttons; the toolkit owns all four buttons.
-        if (native.AppWindow.TitleBar.PreferredHeightOption != TitleBarHeightOption.Collapsed)
-            native.AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
     }
 
     /// <summary>Вызвать после появления Handler у MAUI Window. На неподдерживаемых окнах возвращает null.</summary>
@@ -116,6 +116,8 @@ public sealed class UiWindowsChrome : IDisposable
         _presenter = presenter;
         _options = options;
         _app = native.AppWindow;
+        _originalExtendsTitleBar = native.ExtendsContentIntoTitleBar;
+        _originalTitleBarHeight = _app.TitleBar.PreferredHeightOption;
         _pointer = InputNonClientPointerSource.GetForWindowId(_app.Id);
         _activeTab = Math.Clamp(options.InitialSelectedTab, 0, Math.Max(0, options.Tabs.Count - 1));
         _drag = new NativeGrid { Background = new NativeBrush(Microsoft.UI.Colors.Transparent) };
@@ -232,7 +234,6 @@ public sealed class UiWindowsChrome : IDisposable
             _escape.Invoked += OnEscapeHotkey;
             _root.KeyboardAccelerators.Add(_escape);
         }
-        Prepare(native);
         QueueCaptionReconciliation();
         UpdateLayout();
         ApplyColors();
@@ -335,11 +336,9 @@ public sealed class UiWindowsChrome : IDisposable
         _app.SetPresenter(_presenter);
         if (_restoreMaximized) _presenter.Maximize();
         else { _presenter.Restore(); _app.MoveAndResize(_restoreBounds); }
-        Prepare(_native);
-        if (_drag.IsLoaded) _native.SetTitleBar(_drag);
-        Prepare(_native);
-        QueueCaptionReconciliation();
         SetCaptionVisible(true, animate: false);
+        InstallNativeCaption();
+        QueueCaptionReconciliation();
         UpdateLayout();
     }
 
@@ -353,8 +352,7 @@ public sealed class UiWindowsChrome : IDisposable
         }
         if (!IsFullscreen)
         {
-            _native.SetTitleBar(_drag);
-            Prepare(_native);
+            InstallNativeCaption();
             QueueCaptionReconciliation();
         }
         UpdateLayout();
@@ -433,15 +431,48 @@ public sealed class UiWindowsChrome : IDisposable
                 if (_disposed || IsFullscreen || !_drag.IsLoaded ||
                     _app.Presenter is not OverlappedPresenter) return;
 
-                if (!_native.ExtendsContentIntoTitleBar ||
+                if (!_ownsNativeCaption || !_native.ExtendsContentIntoTitleBar ||
                     _app.TitleBar.PreferredHeightOption != TitleBarHeightOption.Collapsed)
                 {
-                    _native.ExtendsContentIntoTitleBar = true;
-                    _native.SetTitleBar(_drag);
-                    Prepare(_native);
+                    InstallNativeCaption();
                     QueueRegions();
                 }
             });
+    }
+
+    private void InstallNativeCaption()
+    {
+        if (_disposed || IsFullscreen || !_drag.IsLoaded) return;
+        _ownsNativeCaption = true;
+        try
+        {
+            Prepare(_native);
+            _native.SetTitleBar(_drag);
+            _app.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
+            _caption.Visibility = NativeVisibility.Visible;
+        }
+        catch (Exception failure)
+        {
+            Debug.WriteLine(failure);
+            try
+            {
+                RestoreNativeCaption();
+                _caption.Visibility = NativeVisibility.Collapsed;
+            }
+            catch (Exception restoreFailure) { Debug.WriteLine(restoreFailure); }
+        }
+    }
+
+    private void RestoreNativeCaption()
+    {
+        if (!_ownsNativeCaption || _nativeClosed) return;
+        _ownsNativeCaption = false;
+        try { _native.SetTitleBar(null); }
+        finally
+        {
+            try { _app.TitleBar.PreferredHeightOption = _originalTitleBarHeight; }
+            finally { _native.ExtendsContentIntoTitleBar = _originalExtendsTitleBar; }
+        }
     }
 
     private void OnNativeRootLoaded(object sender, RoutedEventArgs e) => QueueCaptionReconciliation();
@@ -530,7 +561,11 @@ public sealed class UiWindowsChrome : IDisposable
         return new NativeBrush(NativeColor.FromArgb(alpha, r, g, b));
     }
 
-    private void OnClosed(object sender, WindowEventArgs e) => Dispose();
+    private void OnClosed(object sender, WindowEventArgs e)
+    {
+        _nativeClosed = true;
+        Dispose();
+    }
 
     /// <summary>Освобождает подписки на системные события.</summary>
     public void Dispose()
@@ -560,7 +595,24 @@ public sealed class UiWindowsChrome : IDisposable
         _drag.SizeChanged -= OnLayoutChanged;
         _captionContent.SizeChanged -= OnLayoutChanged;
         _toolbar.SizeChanged -= OnLayoutChanged;
-        _root.Children.Remove(_caption);
-        _pointer.ClearRegionRects(NonClientRegionKind.Passthrough);
+        try
+        {
+            if (!_nativeClosed)
+            {
+                if (IsFullscreen)
+                {
+                    _app.SetPresenter(_presenter);
+                    if (_restoreMaximized) _presenter.Maximize();
+                    else if (_restoreBounds.Width > 0 && _restoreBounds.Height > 0)
+                    {
+                        _presenter.Restore();
+                        _app.MoveAndResize(_restoreBounds);
+                    }
+                }
+                RestoreNativeCaption();
+                _pointer.ClearRegionRects(NonClientRegionKind.Passthrough);
+            }
+        }
+        finally { _root.Children.Remove(_caption); }
     }
 }
