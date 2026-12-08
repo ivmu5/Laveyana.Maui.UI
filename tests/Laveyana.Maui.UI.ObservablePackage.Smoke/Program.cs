@@ -8,6 +8,19 @@ using Laveyana.Maui.UI.State.Transactions;
 using System.Diagnostics.Tracing;
 using System.Text.Json;
 
+// This smoke executable is an isolated process: an exception in a finalizer
+// must fail the process rather than terminate the NUnit runner.
+var finalizerModel = new FinalizerBindingModel();
+int finalizerNotifications = 0;
+System.ComponentModel.PropertyChangedEventHandler finalizerHandler = (_, _) => finalizerNotifications++;
+finalizerModel.PropertyChanged += finalizerHandler;
+CreateFinalizerProbe(finalizerModel, finalizerHandler);
+GC.Collect();
+GC.WaitForPendingFinalizers();
+Require(FinalizerBindingProbe.Completed == 1, "The binding finalizer did not run.");
+finalizerModel.Value = 1;
+Require(finalizerNotifications == 0, "The finalized subscription remained attached.");
+
 var model = new Mixer();
 IObservableState state = model;
 var names = new List<string?>();
@@ -87,6 +100,12 @@ Require(report.RootElement.GetProperty("overwritten").GetInt64() == 1 && samples
     "The packaged diagnostics did not export a bounded metadata snapshot.");
 Console.WriteLine("The packaged observable, navigation, input, and diagnostics APIs passed their behavioral checks.");
 
+[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+static void CreateFinalizerProbe(FinalizerBindingModel model, System.ComponentModel.PropertyChangedEventHandler handler)
+{
+    GC.KeepAlive(new FinalizerBindingProbe(model, handler));
+}
+
 static void Require(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
@@ -138,4 +157,21 @@ internal sealed class PackageDispatcher : IUiDispatcher
 {
     public bool IsDispatchRequired => false;
     public bool TryDispatch(Action callback) { callback(); return true; }
+}
+
+[ObservableObject]
+internal sealed partial class FinalizerBindingModel
+{
+    [Observable] public partial int Value { get; set; }
+}
+
+internal sealed class FinalizerBindingProbe(FinalizerBindingModel model, System.ComponentModel.PropertyChangedEventHandler handler)
+{
+    internal static int Completed;
+
+    ~FinalizerBindingProbe()
+    {
+        model.PropertyChanged -= handler;
+        Interlocked.Increment(ref Completed);
+    }
 }
