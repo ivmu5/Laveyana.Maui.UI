@@ -47,6 +47,9 @@ public sealed class UiSwipeRow : Grid
     /// <summary>Whether at least one directional action is currently available.</summary>
     public bool CanSwipe => IsEnabled && (_left?.Invoke() is not null || _right?.Invoke() is not null);
 
+    /// <summary>Whether the current binding still owns an active gesture on the UI thread.</summary>
+    public bool IsTracking => _tracking;
+
     /// <summary>Rebinds the recycled row. Left actions are revealed by a rightward swipe; right actions by a leftward swipe.</summary>
     public void Bind(View content, Func<UiOverlayAction?>? left, Func<UiOverlayAction?>? right)
     {
@@ -77,6 +80,7 @@ public sealed class UiSwipeRow : Grid
     public void Update(double x, double y)
     {
         if (!_tracking) return;
+        if (!IsEnabled) { Cancel(); return; }
         if (!double.IsFinite(x) || !double.IsFinite(y)) { Cancel(); return; }
         if (_axis == UiTouchAxis.Pending) _axis = UiSwipeMath.Classify(x, y, 12);
         if (_axis != UiTouchAxis.Horizontal) return;
@@ -102,7 +106,7 @@ public sealed class UiSwipeRow : Grid
     /// <summary>Resets the foreground and invokes the current action once when the release crosses the commit threshold.</summary>
     public void Complete()
     {
-        var action = _tracking && _axis == UiTouchAxis.Horizontal && UiSwipeMath.ShouldCommit(Width, _distance)
+        var action = IsEnabled && _tracking && _axis == UiTouchAxis.Horizontal && UiSwipeMath.ShouldCommit(Width, _distance)
             ? (_rightward ? _left : _right)?.Invoke() : null;
         Cancel();
         action?.Invoke();

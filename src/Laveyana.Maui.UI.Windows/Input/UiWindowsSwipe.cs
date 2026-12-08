@@ -29,6 +29,8 @@ public static class UiWindowsSwipe
             if (pointer is not null || !row.CanSwipe) return;
             var point = args.GetCurrentPoint(null);
             if (!point.Properties.IsLeftButtonPressed && args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+            row.Begin();
+            if (!row.IsTracking) return;
             pointer = args.Pointer.PointerId;
             start = point.Position;
         }
@@ -36,6 +38,13 @@ public static class UiWindowsSwipe
         void Move(object sender, PointerRoutedEventArgs args)
         {
             if (sender is not UIElement native || pointer != args.Pointer.PointerId) return;
+            if (!row.IsTracking)
+            {
+                bool release = captured;
+                Cancel();
+                if (release) native.ReleasePointerCapture(args.Pointer);
+                return;
+            }
             var point = args.GetCurrentPoint(null);
             double x = point.Position.X - start.X, y = point.Position.Y - start.Y;
             if (!captured)
@@ -45,7 +54,6 @@ public static class UiWindowsSwipe
                 if (axis != UiTouchAxis.Horizontal) return;
                 if (!row.CanSwipe || !native.CapturePointer(args.Pointer)) { Cancel(); return; }
                 captured = true;
-                row.Begin();
             }
             row.Update(x, y);
             args.Handled = true;
@@ -57,7 +65,7 @@ public static class UiWindowsSwipe
             bool commit = captured;
             captured = false;
             pointer = null;
-            if (!commit) return;
+            if (!commit) { row.Cancel(); return; }
             var point = args.GetCurrentPoint(null).Position;
             row.Update(point.X - start.X, point.Y - start.Y);
             native.ReleasePointerCapture(args.Pointer);
