@@ -557,6 +557,7 @@ public sealed partial class UiNotificationHost : IDisposable
         if (item.Removed) return;
         item.Removed = true;
         if (ReferenceEquals(_revealPending, item)) _revealPending = null;
+        item.ReleaseActions();
         item.CancelMotions();
         _notifications.Remove(item);
         _notificationCards.Children.Remove(item.Card);

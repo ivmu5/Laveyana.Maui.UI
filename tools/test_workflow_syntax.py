@@ -77,7 +77,10 @@ jobs:
                           "Verify is not for the latest master commit", "git merge-base --is-ancestor",
                           "Release tag does not resolve to the verified commit"):
                 self.assertIn(guard, script)
-            self.assertEqual(select["permissions"], {"contents": "write"})
+            self.assertEqual(select["permissions"], {"contents": "write", "actions": "read"})
+            self.assertIn('actions/workflows/verify.yml/runs', script)
+            self.assertIn('-f branch=master -f event=push -f head_sha="$sha" -f status=success', script)
+            self.assertIn("No successful master Verify for release commit", script)
             self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "false")
             for name in ("prepare", "prepare-android", "publish"):
                 job = jobs[name]

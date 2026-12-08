@@ -25,6 +25,17 @@ least High. Running cards are not evicted to make room. IsDismissed tells
 a caller whether its card is being removed or has been removed. Completed
 results are a bounded UI history, not a durable diagnostic log.
 
+`UiNotification.Update` preserves the existing buttons when action labels and
+callbacks are equal in the same order. Pass an empty list to clear the buttons.
+Omit the actions argument to leave the current buttons in place. The card
+remembers the last rendered actions so callers can edit a list and submit it
+again to replace a label or callback.
+
+The host detaches click handlers when it replaces or removes action buttons.
+If a custom button factory fails while preparing result actions, the current
+actions stay available and the caller can retry completing the card. Run
+updates and completion on the host's UI thread.
+
 ```csharp
 var notifications = workspace.UseNotifications(new UiNotificationStyle
 {

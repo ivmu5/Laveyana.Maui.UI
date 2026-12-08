@@ -17,7 +17,7 @@ The publisher uses a short-lived OIDC exchange. Configure a Trusted Publishers p
 1. Set a new `LaveyanaVersion` in `Directory.Build.props` using [version rules](versioning.md).
 2. Merge into `master`. A successful push-triggered Verify for the latest master commit starts Publish NuGet. PR checks, failed runs, and superseded commits cannot publish.
 3. If the version has no tag, the publisher creates its GitHub Release at the verified SHA, marks major zero as prerelease, and continues directly to packaging and publishing. All three packages are inspected before OIDC login; core is pushed first.
-4. An existing published release is skipped on subsequent Verify runs. A tag without a published release requires review. If publication fails, rerun failed jobs or manually run Publish NuGet on master with the existing release tag; this does not create a new tag. Manual GitHub Releases also remain supported.
+4. An existing published release is skipped on subsequent Verify runs. A tag without a published release requires review. For a retry, run Publish NuGet on master with the existing release tag. The workflow accepts manual publication and retry only if a successful push-triggered Verify on master exists for the exact tagged commit.
 
 Enabling automatic publishing with an already assigned but unreleased version publishes that version after successful Verify. Use the same version for all packages. Never reuse an already published version for different code.
 
