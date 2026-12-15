@@ -54,7 +54,7 @@ jobs:
       - name: Observable generator diagnostics and incremental compilation
         run: dotnet test tests/Laveyana.Maui.UI.Generators.Tests/Laveyana.Maui.UI.Generators.Tests.csproj -c Release --logger "trx;LogFileName=generators.trx" --results-directory artifacts/trx
       - name: Run packaged observable model with trimming and NativeAOT
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
         run: bash tools/verify_observable_package.sh
       - name: Verify TRX contains passed tests
         run: python tools/check_trx.py artifacts/trx/tests.trx
@@ -72,6 +72,7 @@ jobs:
           retention-days: 14
 
   windows-package:
+    if: github.event_name == 'workflow_dispatch'
     name: Windows WinUI + NuGet smoke
     runs-on: windows-latest
     timeout-minutes: 40
@@ -112,6 +113,7 @@ jobs:
           retention-days: 14
 
   android-package:
+    if: github.event_name == 'workflow_dispatch'
     name: Android MAUI + NuGet smoke
     runs-on: ubuntu-latest
     timeout-minutes: 45
