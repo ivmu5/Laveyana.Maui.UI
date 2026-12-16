@@ -42,6 +42,7 @@ namespace Laveyana.Maui.UI.Windows.Windowing;
 /// </summary>
 public sealed class UiWindowsChrome : IDisposable
 {
+    private readonly MauiWindow _window;
     private readonly NativeWindow _native;
     private readonly NativePanel _root;
     private readonly AppWindow _app;
@@ -106,11 +107,12 @@ public sealed class UiWindowsChrome : IDisposable
             !double.IsFinite(options.LogoWidth) || !double.IsFinite(options.LogoHeight) ||
             options.LogoWidth <= 0 || options.LogoHeight <= 0)
             throw new ArgumentOutOfRangeException(nameof(options));
-        return new UiWindowsChrome(native, root, presenter, options);
+        return new UiWindowsChrome(window, native, root, presenter, options);
     }
 
-    private UiWindowsChrome(NativeWindow native, NativePanel root, OverlappedPresenter presenter, UiChromeOptions options)
+    private UiWindowsChrome(MauiWindow window, NativeWindow native, NativePanel root, OverlappedPresenter presenter, UiChromeOptions options)
     {
+        _window = window;
         _native = native;
         _root = root;
         _presenter = presenter;
@@ -217,6 +219,7 @@ public sealed class UiWindowsChrome : IDisposable
         _root.PointerExited += OnPointer;
         _native.Activated += OnActivated;
         _native.Closed += OnClosed;
+        _window.PropertyChanged += OnWindowPropertyChanged;
         _app.Changed += OnAppChanged;
 
         _f11 = new NativeKeyboardAccelerator { Key = VirtualKey.F11 };
@@ -265,6 +268,21 @@ public sealed class UiWindowsChrome : IDisposable
                 selected ? (byte)230 : (byte)0);
             button.Foreground = Brush(selected ? _options.Accent : _options.Text);
         }
+    }
+
+    /// <summary>Updates the displayed caption without recreating the native chrome.</summary>
+    public void SetTitle(string title)
+    {
+        ArgumentNullException.ThrowIfNull(title);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _options.Title = title;
+        if (_brandText.Text != title) _brandText.Text = title;
+    }
+
+    private void OnWindowPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (_disposed || e.PropertyName != nameof(MauiWindow.Title)) return;
+        SetTitle(_window.Title ?? "");
     }
 
     /// <summary>Вызывайте после ThemeChanged, чтобы нативный заголовок следовал MAUI-палитре.</summary>
@@ -588,6 +606,7 @@ public sealed class UiWindowsChrome : IDisposable
         _native.VisibilityChanged -= OnVisibilityChanged;
         _native.Activated -= OnActivated;
         _native.Closed -= OnClosed;
+        _window.PropertyChanged -= OnWindowPropertyChanged;
         _app.Changed -= OnAppChanged;
         if (_xamlRoot is not null) _xamlRoot.Changed -= OnRootChanged;
         _root.Loaded -= OnNativeRootLoaded;
